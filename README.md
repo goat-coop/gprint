@@ -6,6 +6,23 @@ GPrint bridges a web browser to a 3D printer. The browser opens a WebSocket to G
 
 The USB-host bridge board is part of this package. Its design pairs the ESP32-C6 with a CH32V203 to reach printers that only have USB. The current firmware implements the network bridge. The CH32V203 USB transport and, longer term, firmware that controls a 3D printer directly are future work.
 
+## Prerequisites
+
+- Rust 1.88 or later through `rustup`. The ESP32-C6 dependencies set that minimum.
+- `gzip` on the build machine. The build compresses the embedded pages with it and embeds them uncompressed if it is missing.
+- For the ESP32-C6, the `riscv32imac-unknown-none-elf` target and `espflash` 4.x. Earlier `espflash` releases cannot read the application descriptor the firmware embeds.
+
+```sh
+rustup target add riscv32imac-unknown-none-elf
+cargo install espflash --locked
+```
+
+On Linux, your account needs access to the board's serial port. Most distributions grant it to the `dialout` group, which takes effect at your next login.
+
+```sh
+sudo usermod -aG dialout "$USER"
+```
+
 ## Run the host bridge
 
 From the repository root, start the bridge and register a LAN printer. Substitute the printer's address and TCP port.
@@ -14,6 +31,8 @@ From the repository root, start the bridge and register a LAN printer. Substitut
 cargo run --locked --features host -- --bind 127.0.0.1:8080 \
   --printer 'adv3:Workshop printer:Adventurer 3 Lite:flashforge:192.168.1.50:8899'
 ```
+
+To build a standalone binary instead, run `cargo build --locked --release --features host`. The result is `target/release/gprint` and accepts the same options.
 
 Open `http://127.0.0.1:8080/` to see the registered printers and their live status. Omit `--printer` to start with an empty list, or repeat it for additional printers. The default page and goat logo are embedded and work offline.
 
@@ -38,7 +57,6 @@ For a firmware build with the original GSlicer client, place a `gslicer.wasm` bu
 The firmware joins your Wi-Fi network as a station so browsers can reach it, and it runs a WPA2 access point for printers. Printers on the access point get an address from the bridge's DHCP server in `192.168.4.10`–`192.168.4.25` and have no route to the internet. The bridge picks each printer's address from a hash of its MAC address, so a printer normally keeps its address across restarts.
 
 ```sh
-rustup target add riscv32imac-unknown-none-elf
 WIFI_SSID='Home network' WIFI_PASS='home-password' \
 AP_SSID='GPrint' AP_PASS='printer-ap-password' \
   cargo build --locked --release --features esp32c6 \
@@ -47,12 +65,18 @@ AP_SSID='GPrint' AP_PASS='printer-ap-password' \
 
 `AP_SSID` defaults to `UpStart 3D Printers`. `AP_PASS` is required and must be 8–63 characters. The repository ships no default because anyone who knows it can join the printer network and reach your LAN through the bridge. Set `AP_PASS=''` to build an open access point on purpose. The build rejects SSIDs longer than 32 bytes and passwords the radio would refuse. Leave `WIFI_SSID` unset to run the access point alone. Browsers then join it and open `http://192.168.4.1/`.
 
-With `espflash` installed, flash the resulting image to your board, substituting its serial port.
+The settings are compiled into the firmware. Changing any of them requires a rebuild and a reflash. Cargo reruns the build script when one of these variables changes.
+
+### Flash the firmware
+
+Connect the board's USB port. Run `espflash list-ports` to find its serial port. On Linux, boards with the ESP32-C6's built-in USB serial interface appear as `/dev/ttyACM0`, and boards with a separate USB-to-UART chip appear as `/dev/ttyUSB0`. Then flash the image, substituting the port.
 
 ```sh
-espflash flash --monitor --port /dev/ttyACM0 \
+espflash flash --monitor --chip esp32c6 --port /dev/ttyACM0 \
   target/riscv32imac-unknown-none-elf/release/gprint-esp32c6
 ```
+
+`espflash` writes the bootloader, partition table, and application in one step, resets the board, and opens the serial monitor. Press Ctrl+C to leave the monitor. Run `espflash monitor --port /dev/ttyACM0` to reopen the log later without flashing. If the board was running other firmware and fails to boot, run `espflash erase-flash --port /dev/ttyACM0` and flash again.
 
 The serial log prints the station address, for example `GPrint ready at http://192.168.1.40/`, and a `DHCP ACK` line with the address and MAC address of each printer that joins. Browsers on your network can also use `http://gprint.local/`. Use `MDNS_HOST` to change the hostname.
 
@@ -82,7 +106,16 @@ cargo rustc --locked --lib --release --features freertos-runtime \
   --target riscv32imac-unknown-none-elf --crate-type staticlib
 ```
 
-Add this repository to `EXTRA_COMPONENT_DIRS`. The component links `libgprint.a`. Include `gprint.h` to register a printer with `gprint_register_printer` and start the server with `gprint_freertos_start`. [C interface](include/gprint.h)
+Add this repository to `EXTRA_COMPONENT_DIRS`. The component links `libgprint.a` from `target/riscv32imac-unknown-none-elf/release/`, so build the library before configuring the ESP-IDF project, and rebuild it after each change to GPrint. Include `gprint.h` to register a printer with `gprint_register_printer` and start the server with `gprint_freertos_start`. [C interface](include/gprint.h)
+
+Then build and flash from the ESP-IDF project directory with ESP-IDF's environment loaded, substituting the serial port.
+
+```sh
+idf.py set-target esp32c6
+idf.py -p /dev/ttyACM0 build flash monitor
+```
+
+`idf.py` flashes its own bootloader and partition table. The ESP-IDF project, not GPrint, sets up Wi-Fi in this mode.
 
 ## Hardware
 
