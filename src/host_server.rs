@@ -405,9 +405,15 @@ fn run_ws_session(
         reg.retain(|(id, _)| *id != client_id);
     }
 
+    // Let the writer drain queued frames, such as the reply to a Close, before
+    // shutting the socket down. Shutting down first can discard them. The
+    // writer exits once this last sender is gone. The send timeout applies to
+    // the cloned writer stream too, because both handles share one socket. It
+    // keeps a client that stopped reading from holding this thread.
     drop(tx);
-    let _ = stream.shutdown(Shutdown::Both);
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
     let _ = writer_thread.join();
+    let _ = stream.shutdown(Shutdown::Both);
 }
 
 fn handle_client_message(
