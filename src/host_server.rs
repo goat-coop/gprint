@@ -17,7 +17,7 @@ use crate::state::{
     decode_channel_frame, encode_channel_frame, ChannelPurpose, ClientMessage, PrinterEntry,
     PrinterPhase, ProxyStateHub, ServerMessage,
 };
-use crate::ws::{decode_frame, encode_frame, WsOpcode};
+use crate::ws::{decode_frame_limited, encode_frame, WsOpcode, MAX_CLIENT_PAYLOAD};
 
 type ClientRegistry = Arc<Mutex<Vec<(u64, mpsc::Sender<Vec<u8>>)>>>;
 
@@ -310,7 +310,19 @@ fn run_ws_session(
     let mut tmp = [0u8; 4096];
 
     'session: while !shutdown.load(Ordering::Acquire) {
-        while let Ok(Some((frame, consumed))) = decode_frame(&ws_buf) {
+        loop {
+            let (frame, consumed) = match decode_frame_limited(&ws_buf, MAX_CLIENT_PAYLOAD) {
+                Ok(Some(decoded)) => decoded,
+                Ok(None) => break,
+                Err(err) => {
+                    let _ = tx.send(encode_frame(
+                        WsOpcode::Close,
+                        &err.close_code().to_be_bytes(),
+                        None,
+                    ));
+                    break 'session;
+                }
+            };
             ws_buf.drain(..consumed);
             match frame.opcode {
                 WsOpcode::Close => {

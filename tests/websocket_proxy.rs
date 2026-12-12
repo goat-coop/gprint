@@ -706,3 +706,37 @@ fn connection_failure_broadcasts_error_and_clear_error_resets_ready() {
     drop(client2);
     server.shutdown();
 }
+
+#[test]
+fn oversized_frame_closes_session_with_1009() {
+    let assets = TempAssets::new("oversized");
+    let server = ProxyServer::start(
+        "127.0.0.1:0",
+        assets.web_dir.clone(),
+        assets.wasm_path.clone(),
+        Vec::new(),
+    )
+    .unwrap();
+
+    let mut client = TestWsClient::connect(server.addr());
+    let _ = client.recv_json();
+
+    // A masked binary frame header claiming a 1 MiB payload. The bridge must reject
+    // it from the header alone instead of buffering until memory runs out.
+    let mut header = vec![0x82, 0x80 | 127];
+    header.extend_from_slice(&(1u64 << 20).to_be_bytes());
+    header.extend_from_slice(&[1, 2, 3, 4]);
+    client.stream.write_all(&header).unwrap();
+    client.stream.flush().unwrap();
+
+    let close = client.recv_frame();
+    assert_eq!(close.opcode, WsOpcode::Close);
+    assert_eq!(close.payload, 1009u16.to_be_bytes());
+
+    let mut tmp = [0u8; 64];
+    match client.stream.read(&mut tmp) {
+        Ok(0) => {}
+        Err(err) if err.kind() == io::ErrorKind::ConnectionReset => {}
+        other => panic!("expected the bridge to drop the connection, got {other:?}"),
+    }
+}

@@ -18,7 +18,7 @@ use crate::state::{
     PrinterEntry, ProxyStateHub, ServerMessage,
 };
 use crate::transport::{ByteStream, TcpConnector, TransportError};
-use crate::ws::{decode_frame, encode_frame, WsOpcode};
+use crate::ws::{decode_frame_limited, encode_frame, WsOpcode, MAX_CLIENT_PAYLOAD};
 
 const AF_INET: c_int = 2;
 const SOCK_STREAM: c_int = 1;
@@ -592,7 +592,17 @@ fn handle_freertos_connection(stream: &mut LwipStream) {
     let mut connector = LwipConnector;
 
     loop {
-        while let Ok(Some((frame, consumed))) = decode_frame(&ws_buf) {
+        loop {
+            let (frame, consumed) = match decode_frame_limited(&ws_buf, MAX_CLIENT_PAYLOAD) {
+                Ok(Some(decoded)) => decoded,
+                Ok(None) => break,
+                Err(err) => {
+                    let close =
+                        encode_frame(WsOpcode::Close, &err.close_code().to_be_bytes(), None);
+                    let _ = stream.write_all(&close);
+                    return;
+                }
+            };
             ws_buf.drain(..consumed);
             match frame.opcode {
                 WsOpcode::Close => {

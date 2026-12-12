@@ -195,12 +195,31 @@ pub enum WsError {
     PayloadTooLarge,
 }
 
+impl WsError {
+    /// Returns the RFC 6455 Section 7.4.1 status code to send in the `Close` frame.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gprint::ws::WsError;
+    ///
+    /// assert_eq!(WsError::PayloadTooLarge.close_code(), 1009);
+    /// assert_eq!(WsError::ReservedBitsSet.close_code(), 1002);
+    /// ```
+    pub fn close_code(&self) -> u16 {
+        match self {
+            Self::PayloadTooLarge => 1009,
+            Self::InvalidOpcode(_) | Self::ReservedBitsSet => 1002,
+        }
+    }
+}
+
 impl fmt::Display for WsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidOpcode(op) => write!(f, "invalid websocket opcode: 0x{op:02x}"),
             Self::ReservedBitsSet => write!(f, "reserved websocket header bits must be zero"),
-            Self::PayloadTooLarge => write!(f, "websocket payload length exceeds platform limits"),
+            Self::PayloadTooLarge => write!(f, "websocket payload length exceeds the bridge limit"),
         }
     }
 }
@@ -282,6 +301,41 @@ pub fn encode_frame(opcode: WsOpcode, payload: &[u8], mask: Option<[u8; 4]>) -> 
     out
 }
 
+/// Largest WebSocket payload the bridge accepts from a browser, in bytes.
+///
+/// The bridge decodes each frame only after it has buffered the whole frame, so
+/// this limit bounds the memory one client can claim. ESP32-C6 builds share a
+/// 128 KiB heap with the Wi-Fi driver, and a frame header may claim up to
+/// 2^63 bytes. GSlicer sends uploads in 16 KiB chunks plus a two-byte channel
+/// ID. The limit leaves room for that and for clients with slightly larger
+/// chunks.
+pub const MAX_CLIENT_PAYLOAD: usize = 24 * 1024;
+
+/// Decodes one frame like [`decode_frame`], rejecting payloads over `max_payload` bytes.
+///
+/// The length check uses the frame header, so an oversized frame is rejected
+/// before its payload arrives. The caller should then send a `Close` frame with
+/// [`WsError::close_code`] and drop the connection. Retrying would read the
+/// same bytes again.
+///
+/// # Examples
+///
+/// ```
+/// use gprint::ws::{decode_frame_limited, encode_frame, WsError, WsOpcode};
+///
+/// let frame = encode_frame(WsOpcode::Binary, &[0u8; 300], Some([1, 2, 3, 4]));
+/// assert!(decode_frame_limited(&frame, 300).unwrap().is_some());
+///
+/// // Only the four header bytes are needed to reject the frame.
+/// assert_eq!(decode_frame_limited(&frame[..4], 299), Err(WsError::PayloadTooLarge));
+/// ```
+pub fn decode_frame_limited(
+    buf: &[u8],
+    max_payload: usize,
+) -> Result<Option<(WsFrame, usize)>, WsError> {
+    decode_frame_inner(buf, max_payload)
+}
+
 /// Decodes a single RFC 6455 WebSocket frame from `buf`.
 ///
 /// Returns `Ok(None)` when `buf` does not yet contain a complete frame, or
@@ -300,6 +354,10 @@ pub fn encode_frame(opcode: WsOpcode, payload: &[u8], mask: Option<[u8; 4]>) -> 
 /// assert_eq!(frame.payload, b"ping");
 /// ```
 pub fn decode_frame(buf: &[u8]) -> Result<Option<(WsFrame, usize)>, WsError> {
+    decode_frame_inner(buf, usize::MAX)
+}
+
+fn decode_frame_inner(buf: &[u8], max_payload: usize) -> Result<Option<(WsFrame, usize)>, WsError> {
     if buf.len() < 2 {
         return Ok(None);
     }
@@ -338,6 +396,10 @@ pub fn decode_frame(buf: &[u8]) -> Result<Option<(WsFrame, usize)>, WsError> {
             (len, 10usize)
         }
     };
+
+    if payload_len > max_payload {
+        return Err(WsError::PayloadTooLarge);
+    }
 
     let mask_key = if masked {
         if buf.len() < offset + 4 {
