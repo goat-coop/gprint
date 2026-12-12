@@ -1,10 +1,11 @@
 //! Standalone `#![no_std]` ESP32-C6 firmware for `gprint`.
 //!
 //! Runs in AP+STA mode (or AP-only when `WIFI_SSID` is empty): connects STA to
-//! your main Wi-Fi network, announces `gprint.local` and `_http._tcp.local`
-//! over mDNS, hosts a WPA2-PSK SoftAP (`UpStart 3D Printers`) with a DHCPv4
-//! server on `192.168.4.1/24` for 3D printers, serves the flash-embedded web
-//! app on port 80, and bridges WebSocket control + TCP printer channels.
+//! your main Wi-Fi network for browsers, announces `gprint.local` and
+//! `_http._tcp.local` over mDNS, hosts a WPA2-PSK SoftAP with a DHCPv4 server
+//! on `192.168.4.1/24` for 3D printers, serves the flash-embedded web app on
+//! port 80 of both interfaces, and bridges WebSocket control and TCP printer
+//! channels. Build-time environment variables configure it. See the README.
 
 #![no_std]
 #![no_main]
@@ -35,6 +36,8 @@ use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::pubsub::{PubSubBehavior, PubSubChannel, WaitResult};
 use embassy_time::{with_timeout, Duration, Instant, Timer};
 use esp_backtrace as _;
+use esp_hal::delay::Delay;
+use esp_hal::gpio::{Level, Output, OutputConfig};
 use esp_hal::interrupt::software::SoftwareInterruptControl;
 use esp_hal::rng::Rng;
 use esp_hal::timer::timg::TimerGroup;
@@ -78,11 +81,22 @@ const AP_SSID: &str = match option_env!("AP_SSID") {
     Some(val) if !val.is_empty() => val,
     _ => "UpStart 3D Printers",
 };
+// The SoftAP bridges printers to the browser network. A default password
+// published in this repository would let anyone nearby join and reach the LAN
+// through the bridge, so the build requires one. `AP_PASS=''` builds an open
+// access point on purpose.
 const AP_PASS: &str = match option_env!("AP_PASS") {
     Some(val) => val,
-    None => "k9p4mx2vr8nl",
+    None => panic!("set AP_PASS to the SoftAP's WPA2 password (8-63 characters)"),
 };
 const AP_CHANNEL_RAW: Option<&str> = option_env!("AP_CHANNEL");
+const XIAO_ANTENNA: Option<XiaoAntenna> = match option_env!("XIAO_ANTENNA") {
+    None => None,
+    Some(val) if str_eq(val, "") => None,
+    Some(val) if str_eq(val, "external") => Some(XiaoAntenna::External),
+    Some(val) if str_eq(val, "internal") => Some(XiaoAntenna::Internal),
+    Some(_) => panic!("XIAO_ANTENNA must be 'external' or 'internal'"),
+};
 const PRINTER_HOST: Option<&str> = option_env!("PRINTER_HOST");
 const PRINTER_PORT: Option<&str> = option_env!("PRINTER_PORT");
 const PRINTER_NAME: &str = match option_env!("PRINTER_NAME") {
@@ -93,6 +107,45 @@ const PRINTER_DRIVER: &str = match option_env!("PRINTER_DRIVER") {
     Some(val) if !val.is_empty() => val,
     _ => "flashforge",
 };
+
+// Reject Wi-Fi settings the radio would refuse at runtime, where the only
+// sign would be a serial log message on a headless board. 802.11 limits an
+// SSID to 32 bytes. WPA2-PSK takes an 8-63 character passphrase, or a
+// 64-digit hex key for the station.
+const _: () = {
+    assert!(AP_SSID.len() <= 32, "AP_SSID must be at most 32 bytes");
+    assert!(WIFI_SSID.len() <= 32, "WIFI_SSID must be at most 32 bytes");
+    assert!(
+        AP_PASS.is_empty() || (AP_PASS.len() >= 8 && AP_PASS.len() <= 63),
+        "AP_PASS must be 8-63 characters, or empty for an open access point"
+    );
+    assert!(
+        WIFI_PASS.is_empty() || (WIFI_PASS.len() >= 8 && WIFI_PASS.len() <= 64),
+        "WIFI_PASS must be 8-64 characters, or empty for an open network"
+    );
+};
+
+const fn str_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Antenna choice for the Seeed Studio XIAO ESP32C6's onboard RF switch.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum XiaoAntenna {
+    Internal,
+    External,
+}
 
 const HTTP_RX_LEN: usize = 2048;
 const HTTP_TX_LEN: usize = 4096;
@@ -177,6 +230,7 @@ static WORKER_BUFFERS: StaticCell<[WorkerBuffers; TOTAL_WS_WORKERS]> = StaticCel
 async fn main(spawner: Spawner) {
     let peripherals = esp_hal::init(esp_hal::Config::default());
     init_heap();
+    select_xiao_antenna(peripherals.GPIO3, peripherals.GPIO14);
 
     println!(
         "gprint starting on ESP32-C6 (mDNS: {}.local, SoftAP: '{}')",
@@ -245,6 +299,43 @@ async fn main(spawner: Spawner) {
     }
 }
 
+/// Routes the radio to the antenna chosen by `XIAO_ANTENNA`.
+///
+/// The XIAO ESP32C6 has an RF switch between its ceramic antenna and its U.FL
+/// connector. Per Seeed's XIAO ESP32C6 guide, driving GPIO3 low powers the
+/// switch, and GPIO14 then selects the ceramic antenna when low or the U.FL
+/// connector when high. Seeed's example waits 100 ms between the two steps.
+/// Without this code the switch stays on the ceramic antenna, so a connected
+/// external antenna is ignored.
+///
+/// Builds without `XIAO_ANTENNA` leave both pins alone. The ESP32-C6-WROOM-1U
+/// on the USB-host board has no RF switch and does not use GPIO3 or GPIO14.
+fn select_xiao_antenna(
+    rf_switch_power: esp_hal::peripherals::GPIO3<'static>,
+    antenna_select: esp_hal::peripherals::GPIO14<'static>,
+) {
+    let Some(antenna) = XIAO_ANTENNA else {
+        return;
+    };
+    let power = Output::new(rf_switch_power, Level::Low, OutputConfig::default());
+    Delay::new().delay_millis(100);
+    let level = match antenna {
+        XiaoAntenna::External => Level::High,
+        XiaoAntenna::Internal => Level::Low,
+    };
+    let select = Output::new(antenna_select, level, OutputConfig::default());
+    // The pins must hold their levels for as long as the radio runs.
+    core::mem::forget(power);
+    core::mem::forget(select);
+    println!(
+        "XIAO antenna: {}",
+        match antenna {
+            XiaoAntenna::External => "external U.FL",
+            XiaoAntenna::Internal => "internal ceramic",
+        }
+    );
+}
+
 fn seed_optional_printer() {
     let Some(raw_host) = PRINTER_HOST else {
         return;
@@ -272,6 +363,13 @@ fn seed_optional_printer() {
     );
 }
 
+/// Returns the SoftAP channel from `AP_CHANNEL`, defaulting to 1.
+///
+/// The ESP32-C6 has one radio, so in AP+STA mode the SoftAP moves to whatever
+/// channel the upstream network uses once the station associates. Printers on
+/// the SoftAP briefly lose their link while it switches. `AP_CHANNEL` only
+/// decides the channel in SoftAP-only builds and before the station connects.
+/// Setting it to the upstream network's channel avoids the switch.
 fn parse_ap_channel() -> u8 {
     match AP_CHANNEL_RAW.and_then(|s| s.trim().parse::<u8>().ok()) {
         Some(ch) if (1..=13).contains(&ch) => ch,

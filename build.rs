@@ -24,6 +24,7 @@ fn main() {
         "AP_SSID",
         "AP_PASS",
         "AP_CHANNEL",
+        "XIAO_ANTENNA",
         "ASSET_BASE_URL",
         "PRINTER_HOST",
         "PRINTER_PORT",

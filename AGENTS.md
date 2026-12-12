@@ -16,12 +16,12 @@ Keep editable board sources and fabrication outputs together in `hardware/usb-ho
 
 ## Verification
 
-Run commands from the crate root.
+Run commands from the crate root. The firmware build requires `AP_PASS`, and any 8–63 character value works for verification.
 
 ```sh
 cargo check --locked --lib --target riscv32imac-unknown-none-elf
 cargo test --locked --features host
-cargo build --locked --release --features esp32c6 --target riscv32imac-unknown-none-elf --bin gprint-esp32c6
+AP_PASS=verify-only cargo build --locked --release --features esp32c6 --target riscv32imac-unknown-none-elf --bin gprint-esp32c6
 cargo rustc --locked --lib --release --features freertos-runtime --target riscv32imac-unknown-none-elf --crate-type staticlib
 ```
 

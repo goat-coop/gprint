@@ -31,16 +31,21 @@ After `channel_opened`, send binary WebSocket messages with a two-byte, big-endi
 
 The host can serve a built GSlicer web bundle with `--web /path/to/bundle`. Use `--wasm /path/to/gslicer.wasm` to supply its WebAssembly module separately. GPrint preserves the `/gslicer.wasm` route and the `GSLICER_CONFIG` setting used by that client.
 
-For a firmware build with the original GSlicer client, place a matching `gslicer.wasm` in `assets/gslicer/` before building. Alternatively, set `ASSET_BASE_URL` at build time to a server hosting the matching client assets with cross-origin module loading enabled. In that mode the bridge serves the HTML and the browser downloads the client assets from that server.
+For a firmware build with the original GSlicer client, place a `gslicer.wasm` built from GSlicer revision `384f0b21e273` in `assets/gslicer/` before building. Later GSlicer revisions load a separate MicroPython module and need a newer `boot.js`. Alternatively, set `ASSET_BASE_URL` at build time to a server hosting the matching client assets with cross-origin module loading enabled. In that mode the bridge serves the HTML and the browser downloads the client assets from that server.
 
 ## Build for ESP32-C6
 
+The firmware joins your Wi-Fi network as a station so browsers can reach it, and it runs a WPA2 access point for printers. Printers on the access point get an address from the bridge's DHCP server in `192.168.4.10`–`192.168.4.25` and have no route to the internet. The bridge picks each printer's address from a hash of its MAC address, so a printer normally keeps its address across restarts.
+
 ```sh
 rustup target add riscv32imac-unknown-none-elf
-AP_SSID='GPrint' AP_PASS='your-ap-password' \
+WIFI_SSID='Home network' WIFI_PASS='home-password' \
+AP_SSID='GPrint' AP_PASS='printer-ap-password' \
   cargo build --locked --release --features esp32c6 \
   --target riscv32imac-unknown-none-elf --bin gprint-esp32c6
 ```
+
+`AP_SSID` defaults to `UpStart 3D Printers`. `AP_PASS` is required and must be 8–63 characters. The repository ships no default because anyone who knows it can join the printer network and reach your LAN through the bridge. Set `AP_PASS=''` to build an open access point on purpose. The build rejects SSIDs longer than 32 bytes and passwords the radio would refuse. Leave `WIFI_SSID` unset to run the access point alone. Browsers then join it and open `http://192.168.4.1/`.
 
 With `espflash` installed, flash the resulting image to your board, substituting its serial port.
 
@@ -49,7 +54,24 @@ espflash flash --monitor --port /dev/ttyACM0 \
   target/riscv32imac-unknown-none-elf/release/gprint-esp32c6
 ```
 
-Connect to the board's access point and open `http://192.168.4.1/`. To also join an existing Wi-Fi network, set `WIFI_SSID` and `WIFI_PASS` when building. The default mDNS hostname is `gprint.local`. Use `MDNS_HOST` to change it. Set `PRINTER_HOST` and optionally `PRINTER_PORT`, `PRINTER_NAME`, and `PRINTER_DRIVER` to register a LAN printer at startup.
+The serial log prints the station address, for example `GPrint ready at http://192.168.1.40/`, and a `DHCP ACK` line with the address and MAC address of each printer that joins. Browsers on your network can also use `http://gprint.local/`. Use `MDNS_HOST` to change the hostname.
+
+Open the bridge in a browser and use the form to register each printer by the address from its `DHCP ACK` line. The bridge keeps the list in memory only. To register a printer at every boot, set `PRINTER_HOST` and optionally `PRINTER_PORT` (default `8899`), `PRINTER_NAME`, and `PRINTER_DRIVER` (default `flashforge`) when building.
+
+The ESP32-C6 has one radio. Once the station joins your network, the access point moves to that network's channel and printers briefly reconnect. `AP_CHANNEL` (1–13, default 1) sets the channel before then and in builds without a station. Set it to your network's channel to avoid the move.
+
+### Seeed Studio XIAO ESP32C6
+
+The XIAO has an RF switch between its ceramic antenna and its U.FL connector. Build with `XIAO_ANTENNA=external` to use an antenna on the U.FL connector, or `XIAO_ANTENNA=internal` to select the ceramic antenna explicitly. The firmware then drives GPIO3 low to power the switch and sets GPIO14 to choose the antenna, as described in Seeed's XIAO ESP32C6 guide. Leave the variable unset on other boards so the firmware does not touch those pins. Avoid using GPIO3 and GPIO14 on a breadboard when the variable is set.
+
+```sh
+XIAO_ANTENNA=external WIFI_SSID='Home network' WIFI_PASS='home-password' \
+AP_PASS='printer-ap-password' \
+  cargo build --locked --release --features esp32c6 \
+  --target riscv32imac-unknown-none-elf --bin gprint-esp32c6
+```
+
+The XIAO's USB-C port powers the board and carries the serial log and flashing. If `espflash` cannot connect, hold BOOT (GPIO9) while plugging in USB, then flash again.
 
 ### Embed in an ESP-IDF project
 
