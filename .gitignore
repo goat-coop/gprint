@@ -1,0 +1,7 @@
+/target/
+/web/gslicer.wasm
+/assets/gslicer/gslicer.wasm
+__pycache__/
+*.swp
+*~
+.DS_Store

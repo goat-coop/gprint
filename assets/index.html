@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GPrint</title>
+  <style>
+    :root { color-scheme: light dark; font: 1rem/1.5 system-ui, sans-serif; }
+    main { max-width: 38rem; margin: 10vh auto; padding: 0 1.25rem; }
+    h1 { display: flex; align-items: center; gap: .6em; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1><img src="/assets/goat.svg" width="54" height="54" alt="">GPrint</h1>
+    <p>Printer bridge WebSocket endpoint<br><code id="endpoint">/ws</code></p>
+    <h2>Printers</h2>
+    <p id="status" role="status">Connecting…</p>
+    <ul id="printers"></ul>
+  </main>
+  <script type="module">
+    const url = new URL("/ws", location.href);
+    url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+    document.querySelector("#endpoint").textContent = url.href;
+    const socket = new WebSocket(url);
+    const printers = new Map();
+    const status = document.querySelector("#status");
+    socket.onmessage = ({ data }) => {
+      if (typeof data !== "string") return;
+      const message = JSON.parse(data);
+      if (message.type === "printers_snapshot") {
+        printers.clear();
+        for (const printer of message.printers) printers.set(printer.id, printer);
+      } else if (message.type === "printer_status") {
+        printers.set(message.printer.id, message.printer);
+      } else return;
+      status.textContent = printers.size ? "" : "No printers registered.";
+      const rows = Array.from(printers.values(), printer => {
+        const row = document.createElement("li");
+        row.textContent = printer.name + " — " + printer.phase.state.replaceAll("_", " ");
+        return row;
+      });
+      document.querySelector("#printers").replaceChildren(...rows);
+    };
+    socket.onclose = () => { status.textContent = "Disconnected. Reload to reconnect."; };
+  </script>
+</body>
+</html>
