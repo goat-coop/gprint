@@ -11,11 +11,11 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for testing GPrint, the browser-to-printer bridge. This form takes about five minutes.
+        Thanks for testing GPrint. You don't need to install anything. Scan the printer's QR code, sign in to goat.coop, and try to print. Then tell us how easy it was to work out. This form takes about five minutes.
 
-        If you use a coding agent in this repository, ask it to "log beta feedback" (in Claude Code, run `/feedback`). It fills in the environment section and shows you the issue before anything is posted.
+        If you use a coding agent, you can ask it to "log beta feedback" (in Claude Code, run `/feedback`). It drafts this report and shows it to you before anything is posted.
 
-        Before you submit, remove API keys, tokens, Wi-Fi passwords, hostnames, IP addresses and personal paths.
+        Before you submit, remove passwords, access links from the QR code, IP addresses and personal paths.
   - type: dropdown
     id: cohort
     attributes:
@@ -30,12 +30,11 @@ body:
     id: setup
     attributes:
       label: Setup Used
-      description: Where you ran GPrint for this report.
+      description: What you printed from.
       options:
-        - GPrint board (ESP32-C6 firmware) over Wi-Fi
-        - Host bridge (cargo --features host)
-        - FreeRTOS integration
-        - USB-host bridge board hardware
+        - Phone
+        - Tablet
+        - Laptop or desktop
         - Other
     validations:
       required: true
@@ -52,7 +51,7 @@ body:
     id: task
     attributes:
       label: Task or Workflow Attempted
-      description: What you were trying to do, for example "build the firmware and print from a browser on the Wi-Fi".
+      description: What you were trying to do, for example "scan the QR code, sign in, and print a test cube on the Dreamer".
     validations:
       required: true
   - type: dropdown
@@ -71,14 +70,14 @@ body:
     id: friction-details
     attributes:
       label: Where Friction Happened
-      description: What you expected, what happened instead, confusing UI or CLI wording, missing docs, and any workaround you or your agent had to invent.
+      description: What you expected, what happened instead, any step or wording that confused you, anything you had to ask someone about, and any workaround you had to find.
     validations:
       required: true
   - type: textarea
     id: environment
     attributes:
       label: Auto-Captured Environment & Logs
-      description: OS, architecture, git commit, Rust and ESP toolchain versions, browser, printer model, and sanitized errors or logs. Your agent can fill this in.
+      description: Your phone or computer, its operating system, your browser, the printer's name, and any error message you saw. Your agent can fill this in if you use one.
       render: text
   - type: textarea
     id: suggestion
@@ -90,5 +89,5 @@ body:
     attributes:
       label: Privacy Check
       options:
-        - label: I removed secrets, hostnames, IP addresses and personal paths from this report.
+        - label: I removed passwords, QR code access links, IP addresses and personal paths from this report.
           required: true

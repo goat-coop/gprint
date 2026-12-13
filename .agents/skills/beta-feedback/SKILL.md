@@ -6,7 +6,7 @@ license: AGPL-3.0-or-later
 
 # Beta feedback
 
-You help a beta tester turn what just happened into one structured usability issue. The tester decides what is posted. Draft everything locally, and send nothing over the network until the tester approves the exact issue.
+You help a beta tester turn what just happened into one structured usability issue. Testers install nothing: they scan a printer's QR code, sign in to goat.coop, and print from a browser. The report is about how easily they worked out how to print. The tester decides what is posted. Draft everything locally, and send nothing over the network until the tester approves the exact issue.
 
 The issue must match `.github/ISSUE_TEMPLATE/usability.yml`: the same labels, and the same `### ` headings in the same order. Triage agents parse both kinds of report the same way.
 
@@ -22,39 +22,35 @@ Ask them in one message. If you saw the friction happen in this session, draft t
 2. Where did it get hard? What did you expect, what happened, and what workaround did you or I use?
 3. Pick a friction score from 1 to 5 (1 Effortless, 2 Minor friction, 3 Noticeable friction, 4 Major friction, 5 Blocked / Gave Up). In the same answer, add any of these that you don't already know:
    - Cohort: UpStart Collective (PDX), Other Hackerspace, or Remote / Independent
-   - Setup: GPrint board (ESP32-C6 firmware) over Wi-Fi, Host bridge (cargo --features host), FreeRTOS integration, USB-host bridge board hardware, or Other
+   - Setup (what they printed from): Phone, Tablet, Laptop or desktop, or Other
    - 3D printing experience: None before this test, A few prints with help, I print on my own sometimes, or I print often and tune my own settings
-   - Browser and version, if the setup used a browser
+   - Browser and version, and the operating system of the device they printed from
 
 A suggested improvement is optional. Include one if the tester offers it.
 
 ## 3. Capture the environment
 
-Run read-only commands only. Do not start builds, tests or network calls just to collect diagnostics. Skip a command that is not available.
+The tester may have printed from a phone while you run on a laptop, so ask instead of guessing when the device is not this machine. Run read-only commands only, and skip any that are not available. Do not start builds, tests or network calls to collect diagnostics.
 
-- OS and architecture: `uname -srm`, plus `PRETTY_NAME` from `/etc/os-release` on Linux or `sw_vers -productVersion` on macOS
-- Commit: `git rev-parse HEAD` and `git status --short`
-- Local config changes: `git diff --stat`, then the diff of changed config files only (`*.toml`, `CMakeLists.txt`, `assets/*.html`, `.cargo/config*`), at most 40 lines
-- Toolchain: `rustc --version`, `cargo --version`, and `rustup target list --installed`. For firmware, also `espflash --version` if installed
-- Build: the cargo features used (`host`, `esp32c6`, `freertos-runtime`) and the names, not values, of build variables that were set
-- Printer: the model and driver from `--printer` or `PRINTER_DRIVER`, with the address and port removed
-- Errors: the last relevant lines (at most 50) of any failing command from this session, and any browser console text the tester pasted
-
-Note that a flashed board runs the firmware it was built from, which can differ from the local commit. Say which build the tester used if you know it.
+- Device: what the tester printed from, its operating system, and the browser and version
+- This machine, only if the tester printed from it: `uname -srm`, plus `PRETTY_NAME` from `/etc/os-release` on Linux or `sw_vers -productVersion` on macOS
+- Printer: the printer's name as the GPrint page showed it
+- Errors: the exact text of any error message the tester saw, and any browser console text they pasted, at most 50 lines
+- When: the date and rough time of the attempt
 
 ## 4. Redact
 
 Remove these from every field before you show the draft. Replace each with the tag shown.
 
 - API keys, tokens and passwords, including `ghp_`, `gho_`, `github_pat_`, `sk-`, `xox`, `AKIA`, `Bearer ` values and any long random string next to a key-like name: `<redacted>`
-- Values from `.env` files and Wi-Fi or access point settings such as `WIFI_SSID`, `WIFI_PASS`, `AP_SSID` and `AP_PASS`: `<redacted>`
-- Network names set at build time or on the command line, such as `MDNS_HOST`, `PRINTER_HOST`, `PRINTER_PORT` and the address part of `--printer`: `<host>`
+- QR code links, sign-in links, access codes and Wi-Fi passwords: `<redacted>`
+- The tester's goat.coop account name: `<user>`
 - Hostnames and domain names of private machines: `<host>`
 - IPv4, IPv6 and MAC addresses: `<ip>` or `<mac>`
 - Email addresses: `<email>`
 - Home directories and usernames in paths: replace the home directory with `~` and any other username with `<user>`
 
-Never read or quote `.env` files, SSH keys, credential stores or browser profiles. After redacting, scan the whole draft once more.
+Never read or quote `.env` files, SSH keys, credential stores, browser profiles or saved passwords. After redacting, scan the whole draft once more.
 
 ## 5. Draft and show the issue
 
@@ -71,7 +67,7 @@ UpStart Collective (PDX)
 
 ### Setup Used
 
-GPrint board (ESP32-C6 firmware) over Wi-Fi
+Phone
 
 ### 3D Printing Experience
 
@@ -79,7 +75,7 @@ A few prints with help
 
 ### Task or Workflow Attempted
 
-Print from a browser through the GPrint board
+Scan the QR code, sign in, and print a test cube on the Dreamer
 
 ### Outcome & Friction Score
 
@@ -92,9 +88,10 @@ Expected ... Instead ... Workaround ...
 ### Auto-Captured Environment & Logs
 
 ```text
-OS: ...
-Commit: ...
-...
+Device: phone, Android 15
+Browser: Chrome 131
+Printer: Dreamer
+Error: ...
 ```
 
 ### Suggested Improvement
@@ -103,7 +100,7 @@ _No response_
 
 ### Privacy Check
 
-- [X] I removed secrets, hostnames, IP addresses and personal paths from this report.
+- [X] I removed passwords, QR code access links, IP addresses and personal paths from this report.
 ````
 
 Use the dropdown values exactly as written in step 2. Tick the privacy box only after step 4.
