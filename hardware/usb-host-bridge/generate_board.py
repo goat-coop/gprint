@@ -279,7 +279,9 @@ def build_design() -> List[Component]:
     u4 = Component("U4", "SY6280AAC", "Package_TO_SOT_SMD:SOT-23-5",
                    52.0, 14.5, 0.0, fp_sot23_5(), 2.9, 1.6,
                    lcsc="C73292", desc="5V USB Host current-limit switch")
-    for p, n in zip(u4.pads, ["+5V", "GND", "VBUS_EN", "VBUS_ISET", "VBUS_HOST"]):
+    # SY6280AAC SOT-23-5 pinout per its datasheet: 1 OUT, 2 GND, 3 ISET, 4 EN, 5 IN.
+    # IN takes +5V and OUT feeds the printer port, so swapping them back-feeds VBUS.
+    for p, n in zip(u4.pads, ["VBUS_HOST", "GND", "VBUS_ISET", "VBUS_EN", "+5V"]):
         p.net = n
     comps.append(u4)
 

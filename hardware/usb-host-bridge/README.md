@@ -13,7 +13,7 @@ Designed specifically for **DIY reflow soldering** (0805 passives, perimeter-cas
 | `U1` | `ESP32-C6-WROOM-1U` | Module (18.0 × 19.2 mm, U.FL) | Wi-Fi 6 HTTP/WebSocket proxy (`gprint-esp32c6`), native USB-C flashing |
 | `U2` | `CH32V203C8T6` | LQFP-48 (7 × 7 mm, 0.5 mm pitch) | RISC-V USB 2.0 Full-Speed Host (`USBFS` on `PB6/PB7`) + 8 MHz HSE crystal |
 | `U3` | `AMS1117-3.3` | SOT-223 | 5V -> 3.3V 1A LDO regulator |
-| `U4` | `SY6280AAC` (or `AP2171WG-7`) | SOT-23-5 | Current-limited 5V VBUS power switch for USB-A printer port (`~1 A` limit via `6.8 kΩ` `R_SET`) |
+| `U4` | `SY6280AAC` | SOT-23-5 (`1:OUT`, `2:GND`, `3:ISET`, `4:EN`, `5:IN`) | Current-limited 5V VBUS power switch for USB-A printer port (`~1 A` limit via `6.8 kΩ` `R_SET`). The `AP2171WG-7` does not drop in because its limit is fixed and pin 3 is a fault flag. |
 | `U5`, `U6` | `USBLC6-2SC6` | SOT-23-6 | ESD protection for USB-C and USB-A data lines |
 | `Y1` | `8 MHz` Crystal (`±20 ppm`) | SMD 3225 (4-pad) | Precision HSE clock for `CH32V203C8T6` USB Host (`±0.25%` USB 2.0 spec) |
 | `J1` | USB-C 16-pin Receptacle | SMD + 4× THT shield | 5V power input + `ESP32-C6` native USB Serial/JTAG (`GPIO12/13`) |
