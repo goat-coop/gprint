@@ -27,11 +27,11 @@ Ask two open questions and one list of quick picks, all in one message. If you s
    - Browser: Chrome, Safari, Firefox, Edge, or Other
    - 3D printing experience: None before this test, A few prints with help, I print on my own sometimes, or I print often and tune my own settings
    - Did your print come out right the first time? Yes, it came out right the first time; It came out right after I changed something; It took several tries; I never got a good print; or I didn't get as far as printing
-   - What did you change? Any of: Nothing, I printed it as it came; Changed slicer settings; Used or edited a Python script; Edited the model; Something else
+   - What did you change? Any of: Nothing, I printed it as it came; Changed slicer settings; Used or edited a Python plugin (Plugins tab); Edited the model; Something else
    - Were you able to print without supports? Yes, it printed fine without supports; No, it needed supports; I didn't try without supports; or Not sure
    - Were the default settings good? Yes, I didn't change anything; Mostly, I changed a few; No, I changed a lot; or Not sure
-   - A short Python script can describe a model in plain text, and you don't need to be a programmer: you can describe the shape to an AI assistant and let it write the script (some people call this vibe coding). Would you want to make models this way? Yes, I'd like to try; Maybe, if there were examples to start from; Not right now; or I already do this
-   - Scripts can also change how a print's surface looks, such as fuzzy skin, hair-like strands or repeating patterns, and again an AI assistant can write the script from your description. Would you want to try this? Same four answers.
+   - GSlicer's Plugins tab runs short Python scripts that can build a model from plain text, and you don't need to be a programmer: you can describe the shape to an AI assistant and let it write the plugin (some people call this vibe coding). Would you want to make models this way? Yes, I'd like to try; Maybe, if there were examples to start from; Not right now; or I already do this
+   - Plugins can also change how a print's surface looks, such as fuzzy skin, hair-like strands or repeating patterns (the starter Fuzzy Waves plugin is one example), and again an AI assistant can write the plugin from your description. Would you want to try this? Same four answers.
 
 A suggested improvement is optional. Include one if the tester offers it.
 

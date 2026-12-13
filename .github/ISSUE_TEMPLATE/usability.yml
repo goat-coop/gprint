@@ -108,7 +108,7 @@ body:
       options:
         - Nothing, I printed it as it came
         - Changed slicer settings
-        - Used or edited a Python script
+        - Used or edited a Python plugin (Plugins tab)
         - Edited the model
         - Something else (describe it in Where Friction Happened)
   - type: dropdown
@@ -135,7 +135,7 @@ body:
     id: script-models
     attributes:
       label: Interest in Making Models with Scripts
-      description: A short Python script can describe a model in plain text. You don't need to be a programmer. You can describe the shape to an AI assistant and let it write the script for you, which some people call vibe coding. Would you want to make models this way?
+      description: GSlicer's Plugins tab runs short Python scripts that can build a model from plain text. You don't need to be a programmer. You can describe the shape to an AI assistant and let it write the plugin for you, which some people call vibe coding. Would you want to make models this way?
       options:
         - Yes, I'd like to try
         - Maybe, if there were examples to start from
@@ -145,7 +145,7 @@ body:
     id: script-surface
     attributes:
       label: Interest in Scripts for Surface Effects
-      description: Scripts can also change how a print's surface looks, such as fuzzy skin, hair-like strands or repeating patterns. Here too, you can describe the look you want to an AI assistant and let it write the script, with no programming experience. Would you want to try this?
+      description: Plugins can also change how a print's surface looks, such as fuzzy skin, hair-like strands or repeating patterns. The starter Fuzzy Waves plugin is one example. Here too, you can describe the look you want to an AI assistant and let it write the plugin, with no programming experience. Would you want to try this?
       options:
         - Yes, I'd like to try
         - Maybe, if there were examples to start from
