@@ -3,15 +3,16 @@
 # Beta usability report. Agent-filed issues (.agents/skills/beta-feedback/SKILL.md)
 # copy these labels and `### ` headings in this order, so triage agents can parse
 # web-filed and agent-filed reports the same way. Keep the two in step.
+# goat-coop/gslicer and goat-coop/gprint use the same form.
 name: Beta usability report
-description: Tell us where GPrint was easy, confusing or blocked during the beta.
+description: Tell us how easy it was to print with GSlicer and GPrint during the beta.
 title: "[beta] "
 labels: ["beta", "usability"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for testing GPrint. You don't need to install anything. Scan the printer's QR code, sign in to goat.coop, and try to print. Then tell us how easy it was to work out. This form takes about five minutes.
+        Thanks for testing GSlicer and GPrint. You don't need to install anything. Scan the printer's QR code, sign in to goat.coop, and try to print. Then tell us how easy it was to work out. This form takes about five minutes.
 
         If you use a coding agent, you can ask it to "log beta feedback" (in Claude Code, run `/feedback`). It drafts this report and shows it to you before anything is posted.
 
@@ -27,9 +28,9 @@ body:
     validations:
       required: true
   - type: dropdown
-    id: setup
+    id: device
     attributes:
-      label: Setup Used
+      label: Device Used
       description: What you printed from.
       options:
         - Phone
@@ -39,6 +40,16 @@ body:
     validations:
       required: true
   - type: dropdown
+    id: browser
+    attributes:
+      label: Browser Used
+      options:
+        - Chrome
+        - Safari
+        - Firefox
+        - Edge
+        - Other
+  - type: dropdown
     id: experience
     attributes:
       label: 3D Printing Experience
@@ -47,6 +58,8 @@ body:
         - A few prints with help
         - I print on my own sometimes
         - I print often and tune my own settings
+    validations:
+      required: true
   - type: input
     id: task
     attributes:
@@ -73,11 +86,76 @@ body:
       description: What you expected, what happened instead, any step or wording that confused you, anything you had to ask someone about, and any workaround you had to find.
     validations:
       required: true
+  - type: dropdown
+    id: first-try
+    attributes:
+      label: First Print Result
+      description: Did your print come out right the first time?
+      options:
+        - Yes, it came out right the first time
+        - It came out right after I changed something
+        - It took several tries
+        - I never got a good print
+        - I didn't get as far as printing
+    validations:
+      required: true
+  - type: dropdown
+    id: modifications
+    attributes:
+      label: Changes You Made
+      description: Pick everything you did before or during the print.
+      multiple: true
+      options:
+        - Nothing, I printed it as it came
+        - Changed slicer settings
+        - Used or edited a Python script
+        - Edited the model
+        - Something else (describe it in Where Friction Happened)
+  - type: dropdown
+    id: supports
+    attributes:
+      label: Printing Without Supports
+      description: Were you able to print without supports?
+      options:
+        - Yes, it printed fine without supports
+        - No, it needed supports
+        - I didn't try without supports
+        - Not sure
+  - type: dropdown
+    id: defaults
+    attributes:
+      label: Default Settings
+      description: Were the default settings good for your print?
+      options:
+        - Yes, I didn't change anything
+        - Mostly, I changed a few
+        - No, I changed a lot
+        - Not sure
+  - type: dropdown
+    id: script-models
+    attributes:
+      label: Interest in Making Models with Scripts
+      description: A short Python script can describe a model in plain text. You don't need to be a programmer. You can describe the shape to an AI assistant and let it write the script for you, which some people call vibe coding. Would you want to make models this way?
+      options:
+        - Yes, I'd like to try
+        - Maybe, if there were examples to start from
+        - Not right now
+        - I already do this
+  - type: dropdown
+    id: script-surface
+    attributes:
+      label: Interest in Scripts for Surface Effects
+      description: Scripts can also change how a print's surface looks, such as fuzzy skin, hair-like strands or repeating patterns. Here too, you can describe the look you want to an AI assistant and let it write the script, with no programming experience. Would you want to try this?
+      options:
+        - Yes, I'd like to try
+        - Maybe, if there were examples to start from
+        - Not right now
+        - I already do this
   - type: textarea
     id: environment
     attributes:
       label: Auto-Captured Environment & Logs
-      description: Your phone or computer, its operating system, your browser, the printer's name, and any error message you saw. Your agent can fill this in if you use one.
+      description: Your phone or computer, its operating system, your browser version, the printer's name, and any error message you saw. Your agent can fill this in if you use one.
       render: text
   - type: textarea
     id: suggestion

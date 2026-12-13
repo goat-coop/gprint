@@ -1,12 +1,12 @@
 ---
 name: beta-feedback
-description: File a GPrint beta usability report as a GitHub issue. Use when the tester says "log beta feedback", "file feedback", "report this friction", or runs /feedback. Interviews the tester briefly, captures and redacts diagnostics, shows the exact issue, and runs `gh issue create` only after the tester says yes.
+description: File a GSlicer and GPrint beta usability report as a GitHub issue. Use when the tester says "log beta feedback", "file feedback", "report this friction", or runs /feedback. Interviews the tester briefly, captures and redacts diagnostics, shows the exact issue, and runs `gh issue create` only after the tester says yes.
 license: AGPL-3.0-or-later
 ---
 
 # Beta feedback
 
-You help a beta tester turn what just happened into one structured usability issue. Testers install nothing: they scan a printer's QR code, sign in to goat.coop, and print from a browser. The report is about how easily they worked out how to print. The tester decides what is posted. Draft everything locally, and send nothing over the network until the tester approves the exact issue.
+You help a beta tester turn what just happened into one structured usability issue. Testers use GSlicer and GPrint together and install nothing: they scan a printer's QR code, sign in to goat.coop, and print from a browser. The report is about how easily they worked out how to print. The tester decides what is posted. Draft everything locally, and send nothing over the network until the tester approves the exact issue.
 
 The issue must match `.github/ISSUE_TEMPLATE/usability.yml`: the same labels, and the same `### ` headings in the same order. Triage agents parse both kinds of report the same way.
 
@@ -14,17 +14,24 @@ The issue must match `.github/ISSUE_TEMPLATE/usability.yml`: the same labels, an
 
 Run `gh repo view --json nameWithOwner,parent`. If `parent` is set, the tester is in a fork, so file on the parent. If `gh` is missing or not signed in, read `git remote get-url origin` and use the pre-filled URL in step 6.
 
-## 2. Ask the tester at most three questions
+## 2. Ask the tester
 
-Ask them in one message. If you saw the friction happen in this session, draft the answers yourself and ask the tester to confirm or correct them.
+Ask two open questions and one list of quick picks, all in one message. If you saw the friction happen in this session, draft the answers yourself and ask the tester to confirm or correct them.
 
 1. What were you trying to do? (One line.)
 2. Where did it get hard? What did you expect, what happened, and what workaround did you or I use?
-3. Pick a friction score from 1 to 5 (1 Effortless, 2 Minor friction, 3 Noticeable friction, 4 Major friction, 5 Blocked / Gave Up). In the same answer, add any of these that you don't already know:
+3. Answer these quick picks. Skip any you already told me.
+   - Friction score: 1 Effortless, 2 Minor friction, 3 Noticeable friction, 4 Major friction, 5 Blocked / Gave Up
    - Cohort: UpStart Collective (PDX), Other Hackerspace, or Remote / Independent
-   - Setup (what they printed from): Phone, Tablet, Laptop or desktop, or Other
+   - Device you printed from: Phone, Tablet, Laptop or desktop, or Other
+   - Browser: Chrome, Safari, Firefox, Edge, or Other
    - 3D printing experience: None before this test, A few prints with help, I print on my own sometimes, or I print often and tune my own settings
-   - Browser and version, and the operating system of the device they printed from
+   - Did your print come out right the first time? Yes, it came out right the first time; It came out right after I changed something; It took several tries; I never got a good print; or I didn't get as far as printing
+   - What did you change? Any of: Nothing, I printed it as it came; Changed slicer settings; Used or edited a Python script; Edited the model; Something else
+   - Were you able to print without supports? Yes, it printed fine without supports; No, it needed supports; I didn't try without supports; or Not sure
+   - Were the default settings good? Yes, I didn't change anything; Mostly, I changed a few; No, I changed a lot; or Not sure
+   - A short Python script can describe a model in plain text, and you don't need to be a programmer: you can describe the shape to an AI assistant and let it write the script (some people call this vibe coding). Would you want to make models this way? Yes, I'd like to try; Maybe, if there were examples to start from; Not right now; or I already do this
+   - Scripts can also change how a print's surface looks, such as fuzzy skin, hair-like strands or repeating patterns, and again an AI assistant can write the script from your description. Would you want to try this? Same four answers.
 
 A suggested improvement is optional. Include one if the tester offers it.
 
@@ -34,7 +41,7 @@ The tester may have printed from a phone while you run on a laptop, so ask inste
 
 - Device: what the tester printed from, its operating system, and the browser and version
 - This machine, only if the tester printed from it: `uname -srm`, plus `PRETTY_NAME` from `/etc/os-release` on Linux or `sw_vers -productVersion` on macOS
-- Printer: the printer's name as the GPrint page showed it
+- Printer: the printer's name as the page showed it
 - Errors: the exact text of any error message the tester saw, and any browser console text they pasted, at most 50 lines
 - When: the date and rough time of the attempt
 
@@ -65,9 +72,13 @@ Body, with these headings in this order. Write `_No response_` under any heading
 
 UpStart Collective (PDX)
 
-### Setup Used
+### Device Used
 
 Phone
+
+### Browser Used
+
+Chrome
 
 ### 3D Printing Experience
 
@@ -84,6 +95,30 @@ Scan the QR code, sign in, and print a test cube on the Dreamer
 ### Where Friction Happened
 
 Expected ... Instead ... Workaround ...
+
+### First Print Result
+
+It came out right after I changed something
+
+### Changes You Made
+
+Changed slicer settings
+
+### Printing Without Supports
+
+Yes, it printed fine without supports
+
+### Default Settings
+
+Mostly, I changed a few
+
+### Interest in Making Models with Scripts
+
+Maybe, if there were examples to start from
+
+### Interest in Scripts for Surface Effects
+
+Yes, I'd like to try
 
 ### Auto-Captured Environment & Logs
 
@@ -103,6 +138,8 @@ _No response_
 - [X] I removed passwords, QR code access links, IP addresses and personal paths from this report.
 ````
 
+For more than one change, join the answers with a comma and a space, as GitHub does.
+
 Use the dropdown values exactly as written in step 2. Tick the privacy box only after step 4.
 
 Show the tester the exact title, labels and body. Ask: "Post this issue to OWNER/REPO?" If they change anything, show the new draft and ask again. Do not continue without a clear yes.
@@ -120,4 +157,6 @@ If `gh` is missing or not signed in, print this URL with each value URL-encoded:
 
 `https://github.com/OWNER/REPO/issues/new?template=usability.yml&title=...&task=...&friction-details=...&environment=...&suggestion=...`
 
-The tester picks the dropdowns and ticks the privacy box in the browser. If the URL would be longer than 8,000 characters, leave out `environment` and print that block separately for the tester to paste.
+The dropdowns cannot be pre-filled, so tell the tester which answers to pick for them.
+
+The tester ticks the privacy box in the browser. If the URL would be longer than 8,000 characters, leave out `environment` and print that block separately for the tester to paste.

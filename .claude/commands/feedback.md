@@ -1,5 +1,5 @@
 ---
-description: Draft a GPrint beta usability report and file it as a GitHub issue after you approve it
+description: Draft a GSlicer and GPrint beta usability report and file it as a GitHub issue after you approve it
 argument-hint: [what you were trying to do]
 allowed-tools: Bash(uname *) Bash(sw_vers *) Bash(cat /etc/os-release) Bash(git remote get-url *) Bash(gh repo view *) Bash(gh auth status)
 ---
