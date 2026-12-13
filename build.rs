@@ -30,6 +30,9 @@ fn main() {
         "PRINTER_PORT",
         "PRINTER_NAME",
         "PRINTER_DRIVER",
+        "TUNNEL_URL",
+        "GPRINT_UNIT_CODE",
+        "GPRINT_UNIT_SECRET",
     ] {
         println!("cargo:rerun-if-env-changed={var}");
     }

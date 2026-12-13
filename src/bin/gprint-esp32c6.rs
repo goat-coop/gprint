@@ -25,16 +25,20 @@ use alloc::vec::Vec;
 use core::time::Duration as CoreDuration;
 use embassy_executor::Spawner;
 use embassy_futures::select::{select, select4, Either, Either4};
+use embassy_net::dns::DnsQueryType;
 use embassy_net::tcp::TcpSocket;
 use embassy_net::udp::{PacketMetadata, UdpSocket};
 use embassy_net::{
     DhcpConfig, IpAddress, IpEndpoint, Ipv4Address, Ipv4Cidr, Runner, Stack, StackResources,
     StaticConfigV4,
 };
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, NoopRawMutex};
 use embassy_sync::blocking_mutex::Mutex;
+use embassy_sync::channel::Channel;
 use embassy_sync::pubsub::{PubSubBehavior, PubSubChannel, WaitResult};
 use embassy_time::{with_timeout, Duration, Instant, Timer};
+use embedded_io_async::{Read as AsyncRead, Write as AsyncWrite};
+use embedded_tls::{Aes128GcmSha256, NoVerify, SplitConnectionState, TlsConfig, TlsConnection, TlsContext};
 use esp_backtrace as _;
 use esp_hal::delay::Delay;
 use esp_hal::gpio::{Level, Output, OutputConfig};
@@ -62,7 +66,8 @@ use gprint::state::{
     decode_channel_frame, encode_channel_frame, ChannelPurpose, ClientMessage, NewPrinterConfig,
     PrinterPhase, ProxyStateHub, ServerMessage,
 };
-use gprint::ws::{decode_frame_limited, encode_frame, WsOpcode, MAX_CLIENT_PAYLOAD};
+use gprint::tunnel::{build_ws_client_request, validate_ws_upgrade_response, TunnelEndpoint};
+use gprint::ws::{base64_encode, decode_frame_limited, encode_frame, WsOpcode, MAX_CLIENT_PAYLOAD};
 use static_cell::StaticCell;
 
 const WIFI_SSID: &str = match option_env!("WIFI_SSID") {
@@ -106,6 +111,18 @@ const PRINTER_NAME: &str = match option_env!("PRINTER_NAME") {
 const PRINTER_DRIVER: &str = match option_env!("PRINTER_DRIVER") {
     Some(val) if !val.is_empty() => val,
     _ => "flashforge",
+};
+const TUNNEL_URL: &str = match option_env!("TUNNEL_URL") {
+    Some(val) => val,
+    None => "",
+};
+const GPRINT_UNIT_CODE: &str = match option_env!("GPRINT_UNIT_CODE") {
+    Some(val) => val,
+    None => "",
+};
+const GPRINT_UNIT_SECRET: &str = match option_env!("GPRINT_UNIT_SECRET") {
+    Some(val) => val,
+    None => "",
 };
 
 // Reject Wi-Fi settings the radio would refuse at runtime, where the only
@@ -152,9 +169,10 @@ const HTTP_TX_LEN: usize = 4096;
 const CH_RX_LEN: usize = 1024;
 const CH_TX_LEN: usize = 2048;
 const MAX_HTTP_HEADER_BYTES: usize = 4096;
-const STACK_SOCKET_SLOTS: usize = 14;
+const STACK_SOCKET_SLOTS: usize = 16;
 const AP_STACK_SOCKET_SLOTS: usize = 12;
 const TOTAL_WS_WORKERS: usize = MAX_WS_CLIENTS + MAX_AP_WS_CLIENTS;
+const TUNNEL_SLOTS: usize = 1;
 const AP_SUBNET_PREFIX: [u8; 3] = [DEFAULT_AP_IP[0], DEFAULT_AP_IP[1], DEFAULT_AP_IP[2]];
 
 struct WorkerBuffers {
@@ -218,8 +236,13 @@ struct ActiveChannel {
 
 static HUB: Mutex<CriticalSectionRawMutex, RefCell<ProxyStateHub>> =
     Mutex::new(RefCell::new(ProxyStateHub::new()));
-static BROADCAST: PubSubChannel<CriticalSectionRawMutex, Vec<u8>, 8, TOTAL_WS_WORKERS, 1> =
-    PubSubChannel::new();
+static BROADCAST: PubSubChannel<
+    CriticalSectionRawMutex,
+    Vec<u8>,
+    8,
+    { TOTAL_WS_WORKERS + TUNNEL_SLOTS },
+    1,
+> = PubSubChannel::new();
 
 static RADIO_CONTROLLER: StaticCell<esp_radio::Controller<'static>> = StaticCell::new();
 static STA_NET_RESOURCES: StaticCell<StackResources<STACK_SOCKET_SLOTS>> = StaticCell::new();
@@ -285,6 +308,14 @@ async fn main(spawner: Spawner) {
         .spawn(mdns_task(sta_stack))
         .expect("spawn mdns_task");
     spawner.spawn(dhcp_task(ap_stack)).expect("spawn dhcp_task");
+    if !TUNNEL_URL.trim().is_empty()
+        && !GPRINT_UNIT_CODE.trim().is_empty()
+        && !GPRINT_UNIT_SECRET.trim().is_empty()
+    {
+        spawner
+            .spawn(tunnel_task(sta_stack, ap_stack))
+            .expect("spawn tunnel_task");
+    }
 
     let worker_bufs = WORKER_BUFFERS.init([const { WorkerBuffers::new() }; TOTAL_WS_WORKERS]);
     for (idx, bufs) in worker_bufs.iter_mut().enumerate() {
@@ -760,7 +791,14 @@ async fn http_worker(
                 if write_all_tcp(&mut socket, &handshake).await.is_ok() {
                     let leftover = req_buf[req.header_end..].to_vec();
                     drop(req_buf);
-                    run_ws_session(socket, leftover, sta_stack, ap_stack).await;
+                    socket.set_timeout(Some(Duration::from_secs(60)));
+                    socket.set_keep_alive(Some(Duration::from_secs(20)));
+                    {
+                        let (rx, tx) = socket.split();
+                        run_ws_session(rx, tx, leftover, sta_stack, ap_stack, false).await;
+                    }
+                    socket.close();
+                    let _ = socket.flush().await;
                     continue;
                 }
             } else {
@@ -794,182 +832,428 @@ async fn http_worker(
     }
 }
 
-async fn run_ws_session<'a>(
-    mut ws_socket: TcpSocket<'a>,
+enum IncomingWs {
+    Text(Vec<u8>),
+    Binary(Vec<u8>),
+    Ping(Vec<u8>),
+    Close,
+    Error(u16),
+}
+
+struct EspRng(Rng);
+
+impl rand_core::RngCore for EspRng {
+    fn next_u32(&mut self) -> u32 {
+        self.0.random()
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        (u64::from(self.0.random()) << 32) | u64::from(self.0.random())
+    }
+
+    fn fill_bytes(&mut self, dest: &mut [u8]) {
+        fill_random_bytes(&self.0, dest);
+    }
+
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand_core::Error> {
+        fill_random_bytes(&self.0, dest);
+        Ok(())
+    }
+}
+
+impl rand_core::CryptoRng for EspRng {}
+
+fn fill_random_bytes(rng: &Rng, dest: &mut [u8]) {
+    for chunk in dest.chunks_mut(4) {
+        let bytes = rng.random().to_le_bytes();
+        chunk.copy_from_slice(&bytes[..chunk.len()]);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SharedTcp<'r, 's> {
+    reader: &'r RefCell<embassy_net::tcp::TcpReader<'s>>,
+    writer: &'r RefCell<embassy_net::tcp::TcpWriter<'s>>,
+}
+
+impl embedded_io::ErrorType for SharedTcp<'_, '_> {
+    type Error = embassy_net::tcp::Error;
+}
+
+impl AsyncRead for SharedTcp<'_, '_> {
+    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
+        self.reader.borrow_mut().read(buf).await
+    }
+}
+
+impl AsyncWrite for SharedTcp<'_, '_> {
+    async fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
+        self.writer.borrow_mut().write(buf).await
+    }
+
+    async fn flush(&mut self) -> Result<(), Self::Error> {
+        self.writer.borrow_mut().flush().await
+    }
+}
+
+#[embassy_executor::task]
+async fn tunnel_task(sta_stack: Stack<'static>, ap_stack: Stack<'static>) {
+    loop {
+        sta_stack.wait_config_up().await;
+        let lan_ip = sta_stack
+            .config_v4()
+            .map(|cfg| format!("{}", cfg.address.address()));
+        let endpoint =
+            match TunnelEndpoint::parse(TUNNEL_URL, GPRINT_UNIT_CODE, lan_ip.as_deref()) {
+                Ok(ep) => ep,
+                Err(err) => {
+                    println!("Tunnel config error: {err}");
+                    Timer::after_secs(10).await;
+                    continue;
+                }
+            };
+
+        let Ok(addrs) = sta_stack.dns_query(&endpoint.host, DnsQueryType::A).await else {
+            println!("Tunnel DNS lookup failed for {}", endpoint.host);
+            Timer::after_secs(5).await;
+            continue;
+        };
+        let Some(IpAddress::Ipv4(remote_ip)) = addrs.into_iter().next() else {
+            println!("Tunnel DNS returned no IPv4 address for {}", endpoint.host);
+            Timer::after_secs(5).await;
+            continue;
+        };
+
+        let mut conn = OwnedTcpSocket::new(sta_stack, 2048, 2048);
+        conn.socket.set_timeout(Some(Duration::from_secs(60)));
+        conn.socket.set_keep_alive(Some(Duration::from_secs(20)));
+        match with_timeout(
+            Duration::from_secs(10),
+            conn.socket.connect((remote_ip, endpoint.port)),
+        )
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                println!("Tunnel TCP connect failed: {:?}", err);
+                Timer::after_secs(5).await;
+                continue;
+            }
+            Err(_) => {
+                println!("Tunnel TCP connect timed out");
+                conn.socket.abort();
+                Timer::after_secs(5).await;
+                continue;
+            }
+        }
+
+        let rng_hw = Rng::new();
+        let mut key_bytes = [0u8; 16];
+        fill_random_bytes(&rng_hw, &mut key_bytes);
+        let sec_key = base64_encode(&key_bytes);
+        let upgrade_req = build_ws_client_request(&endpoint, GPRINT_UNIT_SECRET.trim(), &sec_key);
+
+        if endpoint.tls {
+            let mut tls_rx_buf = vec![0u8; 16640];
+            let mut tls_tx_buf = vec![0u8; 4096];
+            let (tcp_rx, tcp_tx) = conn.socket.split();
+            let rx_cell = RefCell::new(tcp_rx);
+            let tx_cell = RefCell::new(tcp_tx);
+            let shared = SharedTcp {
+                reader: &rx_cell,
+                writer: &tx_cell,
+            };
+
+            let tls_cfg = TlsConfig::new().with_server_name(&endpoint.host);
+            let mut rng = EspRng(rng_hw);
+            let mut tls: TlsConnection<'_, SharedTcp<'_, '_>, Aes128GcmSha256> =
+                TlsConnection::new(shared, &mut tls_rx_buf, &mut tls_tx_buf);
+
+            // ESP32-C6 has no RTC wall-clock sync for X.509 certificate expiry yet.
+            if let Err(err) = tls
+                .open::<EspRng, NoVerify>(TlsContext::new(&tls_cfg, &mut rng))
+                .await
+            {
+                println!("Tunnel TLS handshake failed: {:?}", err);
+                conn.socket.abort();
+                Timer::after_secs(5).await;
+                continue;
+            }
+
+            if ws_write_all(&mut tls, &upgrade_req).await.is_err() {
+                println!("Tunnel WS upgrade write failed");
+                let _ = tls.close().await;
+                Timer::after_secs(5).await;
+                continue;
+            }
+
+            match read_ws_upgrade_response(&mut tls, &sec_key).await {
+                Ok(leftover) => {
+                    println!(
+                        "Tunnel connected to wss://{}:{}{}",
+                        endpoint.host, endpoint.port, endpoint.path
+                    );
+                    let mut split_state = SplitConnectionState::default();
+                    let (ws_rx, ws_tx) = tls.split_with(&mut split_state);
+                    run_ws_session(ws_rx, ws_tx, leftover, sta_stack, ap_stack, true).await;
+                }
+                Err(err) => {
+                    println!("Tunnel WS upgrade failed: {err}");
+                }
+            }
+        } else {
+            let (mut tcp_rx, mut tcp_tx) = conn.socket.split();
+            if ws_write_all(&mut tcp_tx, &upgrade_req).await.is_err() {
+                println!("Tunnel WS upgrade write failed");
+                conn.socket.abort();
+                Timer::after_secs(5).await;
+                continue;
+            }
+
+            match read_ws_upgrade_response(&mut tcp_rx, &sec_key).await {
+                Ok(leftover) => {
+                    println!(
+                        "Tunnel connected to ws://{}:{}{}",
+                        endpoint.host, endpoint.port, endpoint.path
+                    );
+                    run_ws_session(tcp_rx, tcp_tx, leftover, sta_stack, ap_stack, true).await;
+                }
+                Err(err) => {
+                    println!("Tunnel WS upgrade failed: {err}");
+                }
+            }
+        }
+
+        println!("Tunnel disconnected, retrying in 5s");
+        Timer::after_secs(5).await;
+    }
+}
+
+async fn read_ws_upgrade_response<R: AsyncRead>(
+    rx: &mut R,
+    sec_key: &str,
+) -> Result<Vec<u8>, &'static str> {
+    let mut buf = Vec::with_capacity(512);
+    let mut tmp = [0u8; 256];
+    loop {
+        if let Some(end) = validate_ws_upgrade_response(&buf, sec_key)? {
+            return Ok(buf[end..].to_vec());
+        }
+        if buf.len() >= MAX_HTTP_HEADER_BYTES {
+            return Err("WebSocket upgrade response too large");
+        }
+        match with_timeout(Duration::from_secs(10), rx.read(&mut tmp)).await {
+            Ok(Ok(0)) | Ok(Err(_)) => return Err("EOF during WebSocket upgrade"),
+            Ok(Ok(n)) => buf.extend_from_slice(&tmp[..n]),
+            Err(_) => return Err("timeout waiting for WebSocket upgrade"),
+        }
+    }
+}
+
+async fn run_ws_session<R: AsyncRead, W: AsyncWrite>(
+    mut ws_rx: R,
+    mut ws_tx: W,
     mut ws_buf: Vec<u8>,
     sta_stack: Stack<'static>,
     ap_stack: Stack<'static>,
+    mask_outgoing: bool,
 ) {
-    ws_socket.set_timeout(Some(Duration::from_secs(60)));
-    ws_socket.set_keep_alive(Some(Duration::from_secs(20)));
-
     let Ok(mut bcast_sub) = BROADCAST.subscriber() else {
-        ws_socket.close();
-        let _ = ws_socket.flush().await;
         return;
     };
 
     let snapshot = HUB.lock(|c| c.borrow().snapshot());
     if send_json(
-        &mut ws_socket,
+        &mut ws_tx,
         &ServerMessage::PrintersSnapshot { printers: snapshot },
+        mask_outgoing,
     )
     .await
     .is_err()
     {
-        ws_socket.close();
-        let _ = ws_socket.flush().await;
         return;
     }
 
-    let mut ch0: Option<ActiveChannel> = None;
-    let mut ch1: Option<ActiveChannel> = None;
-    let mut ws_tmp = [0u8; 1024];
-    let mut ch0_tmp = [0u8; 1024];
-    let mut ch1_tmp = [0u8; 1024];
+    let in_chan: Channel<NoopRawMutex, IncomingWs, 8> = Channel::new();
 
-    'session: loop {
+    let read_fut = async {
+        let mut ws_tmp = [0u8; 1024];
         loop {
-            let (frame, consumed) = match decode_frame_limited(&ws_buf, MAX_CLIENT_PAYLOAD) {
-                Ok(Some(decoded)) => decoded,
-                Ok(None) => break,
-                Err(err) => {
+            loop {
+                match decode_frame_limited(&ws_buf, MAX_CLIENT_PAYLOAD) {
+                    Ok(Some((frame, consumed))) => {
+                        ws_buf.drain(..consumed);
+                        let msg = match frame.opcode {
+                            WsOpcode::Close => Some(IncomingWs::Close),
+                            WsOpcode::Ping => Some(IncomingWs::Ping(frame.payload)),
+                            WsOpcode::Text => Some(IncomingWs::Text(frame.payload)),
+                            WsOpcode::Binary => Some(IncomingWs::Binary(frame.payload)),
+                            WsOpcode::Continuation | WsOpcode::Pong => None,
+                        };
+                        if let Some(m) = msg {
+                            let is_close = matches!(m, IncomingWs::Close);
+                            in_chan.send(m).await;
+                            if is_close {
+                                pending::<()>().await;
+                            }
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(err) => {
+                        in_chan.send(IncomingWs::Error(err.close_code())).await;
+                        pending::<()>().await;
+                    }
+                }
+            }
+
+            match ws_rx.read(&mut ws_tmp).await {
+                Ok(0) | Err(_) => {
+                    in_chan.send(IncomingWs::Close).await;
+                    pending::<()>().await;
+                }
+                Ok(n) => ws_buf.extend_from_slice(&ws_tmp[..n]),
+            }
+        }
+    };
+
+    let write_fut = async {
+        let mut ch0: Option<ActiveChannel> = None;
+        let mut ch1: Option<ActiveChannel> = None;
+        let mut ch0_tmp = [0u8; 1024];
+        let mut ch1_tmp = [0u8; 1024];
+
+        'session: loop {
+            match select4(
+                in_chan.receive(),
+                bcast_sub.next_message(),
+                read_optional_channel(&mut ch0, &mut ch0_tmp),
+                read_optional_channel(&mut ch1, &mut ch1_tmp),
+            )
+            .await
+            {
+                Either4::First(IncomingWs::Close) => {
+                    let close_bytes = encode_ws_frame(WsOpcode::Close, &[], mask_outgoing);
+                    let _ = ws_write_all(&mut ws_tx, &close_bytes).await;
+                    break 'session;
+                }
+                Either4::First(IncomingWs::Error(code)) => {
                     let close =
-                        encode_frame(WsOpcode::Close, &err.close_code().to_be_bytes(), None);
-                    let _ = write_all_tcp(&mut ws_socket, &close).await;
+                        encode_ws_frame(WsOpcode::Close, &code.to_be_bytes(), mask_outgoing);
+                    let _ = ws_write_all(&mut ws_tx, &close).await;
                     break 'session;
                 }
-            };
-            ws_buf.drain(..consumed);
-            match frame.opcode {
-                WsOpcode::Close => {
-                    let close_bytes = encode_frame(WsOpcode::Close, &[], None);
-                    let _ = write_all_tcp(&mut ws_socket, &close_bytes).await;
-                    break 'session;
-                }
-                WsOpcode::Ping => {
-                    let pong_bytes = encode_frame(WsOpcode::Pong, &frame.payload, None);
-                    if write_all_tcp(&mut ws_socket, &pong_bytes).await.is_err() {
+                Either4::First(IncomingWs::Ping(payload)) => {
+                    let pong_bytes = encode_ws_frame(WsOpcode::Pong, &payload, mask_outgoing);
+                    if ws_write_all(&mut ws_tx, &pong_bytes).await.is_err() {
                         break 'session;
                     }
                 }
-                WsOpcode::Text => {
-                    if let Ok(text) = core::str::from_utf8(&frame.payload) {
+                Either4::First(IncomingWs::Text(payload)) => {
+                    if let Ok(text) = core::str::from_utf8(&payload) {
                         match serde_json::from_str::<ClientMessage>(text) {
                             Ok(msg) => {
                                 handle_client_message(
                                     msg,
-                                    &mut ws_socket,
+                                    &mut ws_tx,
                                     sta_stack,
                                     ap_stack,
                                     &mut ch0,
                                     &mut ch1,
+                                    mask_outgoing,
                                 )
                                 .await;
                             }
                             Err(err) => {
                                 let _ = send_json(
-                                    &mut ws_socket,
+                                    &mut ws_tx,
                                     &ServerMessage::Error {
                                         message: format!("invalid control message: {err}"),
                                     },
+                                    mask_outgoing,
                                 )
                                 .await;
                             }
                         }
                     }
                 }
-                WsOpcode::Binary => {
-                    if let Some((channel_id, payload)) = decode_channel_frame(&frame.payload) {
+                Either4::First(IncomingWs::Binary(payload)) => {
+                    if let Some((channel_id, body)) = decode_channel_frame(&payload) {
                         handle_binary_write(
                             channel_id,
-                            payload,
-                            &mut ws_socket,
+                            body,
+                            &mut ws_tx,
                             &mut ch0,
                             &mut ch1,
+                            mask_outgoing,
                         )
                         .await;
                     }
                 }
-                WsOpcode::Continuation | WsOpcode::Pong => {}
-            }
-        }
-
-        match select4(
-            ws_socket.read(&mut ws_tmp),
-            bcast_sub.next_message(),
-            read_optional_channel(&mut ch0, &mut ch0_tmp),
-            read_optional_channel(&mut ch1, &mut ch1_tmp),
-        )
-        .await
-        {
-            Either4::First(Ok(0)) | Either4::First(Err(_)) => break 'session,
-            Either4::First(Ok(n)) => {
-                ws_buf.extend_from_slice(&ws_tmp[..n]);
-            }
-            Either4::Second(WaitResult::Message(frame)) => {
-                if write_all_tcp(&mut ws_socket, &frame).await.is_err() {
-                    break 'session;
+                Either4::Second(WaitResult::Message(json)) => {
+                    let frame = encode_ws_frame(WsOpcode::Text, &json, mask_outgoing);
+                    if ws_write_all(&mut ws_tx, &frame).await.is_err() {
+                        break 'session;
+                    }
                 }
-            }
-            Either4::Second(WaitResult::Lagged(_)) => {
-                let snapshot = HUB.lock(|c| c.borrow().snapshot());
-                if send_json(
-                    &mut ws_socket,
-                    &ServerMessage::PrintersSnapshot { printers: snapshot },
-                )
-                .await
-                .is_err()
-                {
-                    break 'session;
+                Either4::Second(WaitResult::Lagged(_)) => {
+                    let snapshot = HUB.lock(|c| c.borrow().snapshot());
+                    if send_json(
+                        &mut ws_tx,
+                        &ServerMessage::PrintersSnapshot { printers: snapshot },
+                        mask_outgoing,
+                    )
+                    .await
+                    .is_err()
+                    {
+                        break 'session;
+                    }
                 }
-            }
-            Either4::Third((cid, Ok(n))) if n > 0 => {
-                let framed = encode_channel_frame(cid, &ch0_tmp[..n]);
-                let ws_bytes = encode_frame(WsOpcode::Binary, &framed, None);
-                if write_all_tcp(&mut ws_socket, &ws_bytes).await.is_err() {
-                    break 'session;
+                Either4::Third((cid, Ok(n))) if n > 0 => {
+                    let framed = encode_channel_frame(cid, &ch0_tmp[..n]);
+                    let ws_bytes = encode_ws_frame(WsOpcode::Binary, &framed, mask_outgoing);
+                    if ws_write_all(&mut ws_tx, &ws_bytes).await.is_err() {
+                        break 'session;
+                    }
                 }
-            }
-            Either4::Third((_, res)) => {
-                let reason = match res {
-                    Ok(_) => "printer disconnected",
-                    Err(_) => "printer read error",
-                };
-                if let Some(ch) = ch0.take() {
-                    teardown_channel(ch, &mut ws_socket, reason).await;
+                Either4::Third((_, res)) => {
+                    let reason = match res {
+                        Ok(_) => "printer disconnected",
+                        Err(_) => "printer read error",
+                    };
+                    if let Some(ch) = ch0.take() {
+                        teardown_channel(ch, &mut ws_tx, reason, mask_outgoing).await;
+                    }
                 }
-            }
-            Either4::Fourth((cid, Ok(n))) if n > 0 => {
-                let framed = encode_channel_frame(cid, &ch1_tmp[..n]);
-                let ws_bytes = encode_frame(WsOpcode::Binary, &framed, None);
-                if write_all_tcp(&mut ws_socket, &ws_bytes).await.is_err() {
-                    break 'session;
+                Either4::Fourth((cid, Ok(n))) if n > 0 => {
+                    let framed = encode_channel_frame(cid, &ch1_tmp[..n]);
+                    let ws_bytes = encode_ws_frame(WsOpcode::Binary, &framed, mask_outgoing);
+                    if ws_write_all(&mut ws_tx, &ws_bytes).await.is_err() {
+                        break 'session;
+                    }
                 }
-            }
-            Either4::Fourth((_, res)) => {
-                let reason = match res {
-                    Ok(_) => "printer disconnected",
-                    Err(_) => "printer read error",
-                };
-                if let Some(ch) = ch1.take() {
-                    teardown_channel(ch, &mut ws_socket, reason).await;
+                Either4::Fourth((_, res)) => {
+                    let reason = match res {
+                        Ok(_) => "printer disconnected",
+                        Err(_) => "printer read error",
+                    };
+                    if let Some(ch) = ch1.take() {
+                        teardown_channel(ch, &mut ws_tx, reason, mask_outgoing).await;
+                    }
                 }
             }
         }
-    }
 
-    if let Some(mut ch) = ch0.take() {
-        finish_upload_if_needed(ch.purpose, &ch.printer_id);
-        ch.conn.socket.abort();
-    }
-    if let Some(mut ch) = ch1.take() {
-        finish_upload_if_needed(ch.purpose, &ch.printer_id);
-        ch.conn.socket.abort();
-    }
+        if let Some(mut ch) = ch0.take() {
+            finish_upload_if_needed(ch.purpose, &ch.printer_id);
+            ch.conn.socket.abort();
+        }
+        if let Some(mut ch) = ch1.take() {
+            finish_upload_if_needed(ch.purpose, &ch.printer_id);
+            ch.conn.socket.abort();
+        }
+    };
 
-    ws_socket.close();
-    let _ = ws_socket.flush().await;
+    let _ = select(read_fut, write_fut).await;
 }
 
 async fn read_optional_channel(
@@ -986,18 +1270,19 @@ async fn read_optional_channel(
     }
 }
 
-async fn handle_client_message<'a>(
+async fn handle_client_message<W: AsyncWrite>(
     msg: ClientMessage,
-    ws_socket: &mut TcpSocket<'a>,
+    ws_tx: &mut W,
     sta_stack: Stack<'static>,
     ap_stack: Stack<'static>,
     ch0: &mut Option<ActiveChannel>,
     ch1: &mut Option<ActiveChannel>,
+    mask_outgoing: bool,
 ) {
     match msg {
         ClientMessage::ListPrinters => {
             let printers = HUB.lock(|c| c.borrow().snapshot());
-            let _ = send_json(ws_socket, &ServerMessage::PrintersSnapshot { printers }).await;
+            let _ = send_json(ws_tx, &ServerMessage::PrintersSnapshot { printers }, mask_outgoing).await;
         }
         ClientMessage::RegisterPrinter { printer } => {
             let printers = HUB.lock(|c| {
@@ -1024,11 +1309,12 @@ async fn handle_client_message<'a>(
         } => {
             let Some(printer) = HUB.lock(|c| c.borrow().get_printer(&printer_id)) else {
                 let _ = send_json(
-                    ws_socket,
+                    ws_tx,
                     &ServerMessage::ChannelError {
                         channel_id,
                         message: format!("unknown printer '{printer_id}'"),
                     },
+                    mask_outgoing,
                 )
                 .await;
                 return;
@@ -1038,11 +1324,12 @@ async fn handle_client_message<'a>(
                 || ch1.as_ref().is_some_and(|c| c.channel_id == channel_id);
             if duplicate {
                 let _ = send_json(
-                    ws_socket,
+                    ws_tx,
                     &ServerMessage::ChannelError {
                         channel_id,
                         message: format!("channel {channel_id} is already open"),
                     },
+                    mask_outgoing,
                 )
                 .await;
                 return;
@@ -1054,11 +1341,12 @@ async fn handle_client_message<'a>(
                 1
             } else {
                 let _ = send_json(
-                    ws_socket,
+                    ws_tx,
                     &ServerMessage::ChannelError {
                         channel_id,
                         message: "maximum open channels per client reached".to_string(),
                     },
+                    mask_outgoing,
                 )
                 .await;
                 return;
@@ -1066,7 +1354,7 @@ async fn handle_client_message<'a>(
 
             let Ok(ipv4) = printer.host.trim().parse::<Ipv4Addr>() else {
                 let _ = send_json(
-                    ws_socket,
+                    ws_tx,
                     &ServerMessage::ChannelError {
                         channel_id,
                         message: format!(
@@ -1074,6 +1362,7 @@ async fn handle_client_message<'a>(
                             printer.host
                         ),
                     },
+                    mask_outgoing,
                 )
                 .await;
                 return;
@@ -1086,11 +1375,12 @@ async fn handle_client_message<'a>(
                 });
                 if let Err(message) = upload_res {
                     let _ = send_json(
-                        ws_socket,
+                        ws_tx,
                         &ServerMessage::ChannelError {
                             channel_id,
                             message,
                         },
+                        mask_outgoing,
                     )
                     .await;
                     return;
@@ -1130,11 +1420,12 @@ async fn handle_client_message<'a>(
                     }
 
                     let _ = send_json(
-                        ws_socket,
+                        ws_tx,
                         &ServerMessage::ChannelOpened {
                             channel_id,
                             printer_id,
                         },
+                        mask_outgoing,
                     )
                     .await;
                 }
@@ -1149,11 +1440,12 @@ async fn handle_client_message<'a>(
                         broadcast_json(&ServerMessage::PrinterStatus { printer: updated });
                     }
                     let _ = send_json(
-                        ws_socket,
+                        ws_tx,
                         &ServerMessage::ChannelError {
                             channel_id,
                             message,
                         },
+                        mask_outgoing,
                     )
                     .await;
                 }
@@ -1167,11 +1459,12 @@ async fn handle_client_message<'a>(
                         broadcast_json(&ServerMessage::PrinterStatus { printer: updated });
                     }
                     let _ = send_json(
-                        ws_socket,
+                        ws_tx,
                         &ServerMessage::ChannelError {
                             channel_id,
                             message,
                         },
+                        mask_outgoing,
                     )
                     .await;
                 }
@@ -1187,14 +1480,15 @@ async fn handle_client_message<'a>(
             };
 
             if let Some(ch) = taken {
-                teardown_channel(ch, ws_socket, "closed by client").await;
+                teardown_channel(ch, ws_tx, "closed by client", mask_outgoing).await;
             } else {
                 let _ = send_json(
-                    ws_socket,
+                    ws_tx,
                     &ServerMessage::ChannelClosed {
                         channel_id,
                         reason: "channel already closed".to_string(),
                     },
+                    mask_outgoing,
                 )
                 .await;
             }
@@ -1234,7 +1528,7 @@ async fn handle_client_message<'a>(
             match res {
                 Ok(printer) => broadcast_json(&ServerMessage::PrinterStatus { printer }),
                 Err(message) => {
-                    let _ = send_json(ws_socket, &ServerMessage::Error { message }).await;
+                    let _ = send_json(ws_tx, &ServerMessage::Error { message }, mask_outgoing).await;
                 }
             }
         }
@@ -1243,7 +1537,7 @@ async fn handle_client_message<'a>(
             match res {
                 Ok(printer) => broadcast_json(&ServerMessage::PrinterStatus { printer }),
                 Err(message) => {
-                    let _ = send_json(ws_socket, &ServerMessage::Error { message }).await;
+                    let _ = send_json(ws_tx, &ServerMessage::Error { message }, mask_outgoing).await;
                 }
             }
         }
@@ -1252,19 +1546,20 @@ async fn handle_client_message<'a>(
             match res {
                 Ok(printer) => broadcast_json(&ServerMessage::PrinterStatus { printer }),
                 Err(message) => {
-                    let _ = send_json(ws_socket, &ServerMessage::Error { message }).await;
+                    let _ = send_json(ws_tx, &ServerMessage::Error { message }, mask_outgoing).await;
                 }
             }
         }
     }
 }
 
-async fn handle_binary_write(
+async fn handle_binary_write<W: AsyncWrite>(
     channel_id: u16,
     payload: &[u8],
-    ws_socket: &mut TcpSocket<'_>,
+    ws_tx: &mut W,
     ch0: &mut Option<ActiveChannel>,
     ch1: &mut Option<ActiveChannel>,
+    mask_outgoing: bool,
 ) {
     let slot = if ch0.as_ref().is_some_and(|c| c.channel_id == channel_id) {
         0
@@ -1272,11 +1567,12 @@ async fn handle_binary_write(
         1
     } else {
         let _ = send_json(
-            ws_socket,
+            ws_tx,
             &ServerMessage::ChannelError {
                 channel_id,
                 message: format!("unknown channel {channel_id}"),
             },
+            mask_outgoing,
         )
         .await;
         return;
@@ -1298,11 +1594,12 @@ async fn handle_binary_write(
             broadcast_json(&ServerMessage::PrinterStatus { printer: updated });
         }
         let _ = send_json(
-            ws_socket,
+            ws_tx,
             &ServerMessage::ChannelError {
                 channel_id,
                 message: msg,
             },
+            mask_outgoing,
         )
         .await;
         return;
@@ -1329,16 +1626,22 @@ async fn handle_binary_write(
     }
 }
 
-async fn teardown_channel(mut ch: ActiveChannel, ws_socket: &mut TcpSocket<'_>, reason: &str) {
+async fn teardown_channel<W: AsyncWrite>(
+    mut ch: ActiveChannel,
+    ws_tx: &mut W,
+    reason: &str,
+    mask_outgoing: bool,
+) {
     ch.conn.socket.close();
     let _ = ch.conn.socket.flush().await;
     finish_upload_if_needed(ch.purpose, &ch.printer_id);
     let _ = send_json(
-        ws_socket,
+        ws_tx,
         &ServerMessage::ChannelClosed {
             channel_id: ch.channel_id,
             reason: reason.to_string(),
         },
+        mask_outgoing,
     )
     .await;
 }
@@ -1361,17 +1664,39 @@ async fn write_all_tcp(socket: &mut TcpSocket<'_>, mut data: &[u8]) -> Result<()
     Ok(())
 }
 
-async fn send_json(ws_socket: &mut TcpSocket<'_>, msg: &ServerMessage) -> Result<(), ()> {
+async fn ws_write_all<W: AsyncWrite>(tx: &mut W, mut data: &[u8]) -> Result<(), ()> {
+    while !data.is_empty() {
+        match tx.write(data).await {
+            Ok(0) | Err(_) => return Err(()),
+            Ok(n) => data = &data[n..],
+        }
+    }
+    tx.flush().await.map_err(|_| ())
+}
+
+fn encode_ws_frame(opcode: WsOpcode, payload: &[u8], mask_outgoing: bool) -> Vec<u8> {
+    let mask = if mask_outgoing {
+        Some(Rng::new().random().to_be_bytes())
+    } else {
+        None
+    };
+    encode_frame(opcode, payload, mask)
+}
+
+async fn send_json<W: AsyncWrite>(
+    ws_tx: &mut W,
+    msg: &ServerMessage,
+    mask_outgoing: bool,
+) -> Result<(), ()> {
     let Ok(json) = serde_json::to_vec(msg) else {
         return Ok(());
     };
-    let frame = encode_frame(WsOpcode::Text, &json, None);
-    write_all_tcp(ws_socket, &frame).await
+    let frame = encode_ws_frame(WsOpcode::Text, &json, mask_outgoing);
+    ws_write_all(ws_tx, &frame).await
 }
 
 fn broadcast_json(msg: &ServerMessage) {
     if let Ok(json) = serde_json::to_vec(msg) {
-        let frame = encode_frame(WsOpcode::Text, &json, None);
-        BROADCAST.publish_immediate(frame);
+        BROADCAST.publish_immediate(json);
     }
 }

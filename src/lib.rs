@@ -15,6 +15,7 @@ pub mod http;
 pub mod mdns;
 pub mod state;
 pub mod transport;
+pub mod tunnel;
 pub mod ws;
 
 #[cfg(feature = "freertos")]

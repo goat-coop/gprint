@@ -40,6 +40,10 @@ esp32c6 = [
     "dep:esp-backtrace",
     "dep:static_cell",
     "dep:heapless",
+    "dep:embedded-tls",
+    "dep:embedded-io",
+    "dep:embedded-io-async",
+    "dep:rand_core",
 ]
 host = []
 
@@ -55,11 +59,15 @@ embassy-executor = { version = "0.9.1", optional = true }
 embassy-time = { version = "0.5", optional = true }
 embassy-sync = { version = "0.7", optional = true }
 embassy-futures = { version = "0.1.2", optional = true }
-embassy-net = { version = "0.7.1", optional = true, features = ["tcp", "udp", "dhcpv4", "dhcpv4-hostname", "proto-ipv4", "medium-ethernet", "multicast"] }
+embassy-net = { version = "0.7.1", optional = true, features = ["tcp", "udp", "dns", "dhcpv4", "dhcpv4-hostname", "proto-ipv4", "medium-ethernet", "multicast"] }
 esp-println = { version = "0.16.1", optional = true, features = ["esp32c6"] }
 esp-backtrace = { version = "0.18.1", optional = true, features = ["esp32c6", "panic-handler", "println"] }
 static_cell = { version = "2.1.1", optional = true }
 heapless = { version = "0.8", optional = true, default-features = false }
+embedded-tls = { version = "0.17", optional = true, default-features = false, features = ["alloc"] }
+embedded-io = { version = "0.6", optional = true }
+embedded-io-async = { version = "0.6", optional = true }
+rand_core = { version = "0.6", optional = true, default-features = false }
 
 [profile.dev.package.esp-radio]
 opt-level = 3
