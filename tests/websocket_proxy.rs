@@ -220,7 +220,25 @@ fn static_http_serving_and_404() {
     std::fs::remove_file(&assets.wasm_path).unwrap();
     let (_, body) = http_get(addr, "/");
     assert_eq!(body, gprint::assets::lookup("/").unwrap().bytes);
-    if !gprint::assets::REMOTE_ASSETS && !gprint::assets::has_wasm() {
+    if gprint::assets::REMOTE_ASSETS {
+        let html_bytes = if gprint::assets::EMBEDDED_INDEX_GZIP {
+            let mut child = std::process::Command::new("gzip")
+                .arg("-dc")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .expect("spawn gzip -dc");
+            child.stdin.take().unwrap().write_all(&body).unwrap();
+            let out = child.wait_with_output().unwrap();
+            assert!(out.status.success(), "gzip -dc failed");
+            out.stdout
+        } else {
+            body.clone()
+        };
+        let html = std::str::from_utf8(&html_bytes).unwrap();
+        assert!(html.contains("GSLICER_CONFIG"));
+        assert!(html.contains("fetch("));
+    } else if !gprint::assets::has_wasm() {
         assert!(std::str::from_utf8(&body)
             .unwrap()
             .contains("<title>GPrint</title>"));

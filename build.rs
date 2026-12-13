@@ -46,21 +46,15 @@ fn main() {
     };
     let thin_proxy_html = !asset_base.is_empty();
 
-    let raw_index = fs::read_to_string(&index_src).expect("read bundled GSlicer index");
+    // In remote-asset mode (`ASSET_BASE_URL` set), serve a tiny bootstrap page
+    // that fetches `index.html` and modules from the remote GSlicer host over
+    // CORS. Fetching `index.html` dynamically avoids firmware-to-UI drift when
+    // GSlicer adds tabs or controls, and keeps `window.location` on HTTP so
+    // same-origin `ws://<bridge>/ws` avoids HTTPS mixed-content blocks.
     let proxy_index = if thin_proxy_html {
-        raw_index
-            .replace("href=\"/style.css\"", &format!("href=\"{asset_base}/style.css\""))
-            .replace(
-                "src=\"/assets/goat.svg\"",
-                &format!("src=\"{asset_base}/assets/goat.svg\""),
-            )
-            .replace(
-                "<script type=\"module\" src=\"/boot.js\"></script>",
-                &format!(
-                    "<script>window.GSLICER_CONFIG={{proxy:true,assetBase:\"{asset_base}\"}};</script>\n    <script type=\"module\" src=\"{asset_base}/boot.js\"></script>"
-                ),
-            )
+        build_remote_bootstrap_html(&asset_base)
     } else {
+        let raw_index = fs::read_to_string(&index_src).expect("read bundled GSlicer index");
         raw_index.replace(
             "<script type=\"module\" src=\"/boot.js\"></script>",
             "<script>window.GSLICER_CONFIG={proxy:true};</script>\n    <script type=\"module\" src=\"/boot.js\"></script>",
@@ -136,4 +130,73 @@ fn pack_asset(src: Option<&Path>, name: &str, out_dir: &Path) -> (String, bool) 
     let raw = fs::read(src_path).expect("read bundled web asset");
     fs::write(out_dir.join(&raw_name), raw).expect("write raw asset");
     (raw_name, false)
+}
+
+fn escape_js_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '<' => out.push_str("\\u003c"),
+            '>' => out.push_str("\\u003e"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn build_remote_bootstrap_html(asset_base: &str) -> String {
+    let escaped_base = escape_js_string(asset_base);
+    format!(
+        r#"<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GSlicer</title>
+  <style>body{{margin:0;background:#11151d;color:#e6edf3;font:1rem/1.5 system-ui,sans-serif;display:grid;place-items:center;min-height:100vh}}</style>
+</head>
+<body>
+  <p id="boot-msg">Loading GSlicer…</p>
+  <script>
+    (async()=>{{"use strict";
+      const base="{escaped_base}";
+      window.GSLICER_CONFIG={{proxy:true,assetBase:base}};
+      try{{
+        const r=await fetch(base+"/index.html");
+        if(!r.ok)throw new Error("HTTP "+r.status);
+        const doc=new DOMParser().parseFromString(await r.text(),"text/html");
+        const rw=(sel,attr)=>doc.querySelectorAll(sel).forEach(el=>{{
+          const v=el.getAttribute(attr);
+          if(v&&v.startsWith("/")&&!v.startsWith("//"))el.setAttribute(attr,base+v);
+        }});
+        rw("link[href^='/']","href");
+        rw("img[src^='/'],source[src^='/']","src");
+        const scripts=Array.from(doc.querySelectorAll("script"));
+        for(const s of scripts)s.remove();
+        document.head.replaceChildren(...doc.head.childNodes);
+        document.body.replaceChildren(...doc.body.childNodes);
+        for(const s of scripts){{
+          const el=document.createElement("script");
+          for(const a of s.attributes){{
+            let v=a.value;
+            if(a.name==="src"&&v.startsWith("/")&&!v.startsWith("//"))v=base+v;
+            el.setAttribute(a.name,v);
+          }}
+          if(s.textContent)el.textContent=s.textContent;
+          document.body.appendChild(el);
+        }}
+      }}catch(e){{
+        const m=document.getElementById("boot-msg");
+        if(m)m.textContent="Failed to load GSlicer from "+base+": "+(e&&e.message?e.message:e);
+      }}
+    }})();
+  </script>
+</body>
+</html>
+"#
+    )
 }
