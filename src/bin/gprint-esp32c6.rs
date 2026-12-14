@@ -236,6 +236,7 @@ struct ActiveChannel {
 
 static HUB: Mutex<CriticalSectionRawMutex, RefCell<ProxyStateHub>> =
     Mutex::new(RefCell::new(ProxyStateHub::new()));
+static PROBE_CH: Channel<CriticalSectionRawMutex, [u8; 4], 4> = Channel::new();
 static BROADCAST: PubSubChannel<
     CriticalSectionRawMutex,
     Vec<u8>,
@@ -308,6 +309,7 @@ async fn main(spawner: Spawner) {
         .spawn(mdns_task(sta_stack))
         .expect("spawn mdns_task");
     spawner.spawn(dhcp_task(ap_stack)).expect("spawn dhcp_task");
+    spawner.spawn(probe_task(ap_stack)).expect("spawn probe_task");
     if !TUNNEL_URL.trim().is_empty()
         && !GPRINT_UNIT_CODE.trim().is_empty()
         && !GPRINT_UNIT_SECRET.trim().is_empty()
@@ -625,12 +627,80 @@ async fn dhcp_task(stack: Stack<'static>) {
                             reply.client_mac[4],
                             reply.client_mac[5]
                         );
+                        let _ = PROBE_CH.try_send(reply.assigned_ip);
                     }
                 }
             }
             Err(_) => {
                 Timer::after_millis(50).await;
             }
+        }
+    }
+}
+
+#[embassy_executor::task]
+async fn probe_task(ap_stack: Stack<'static>) {
+    ap_stack.wait_config_up().await;
+    loop {
+        let ip = PROBE_CH.receive().await;
+        Timer::after_millis(1500).await;
+        let host = format!("{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3]);
+        let already = HUB.lock(|c| c.borrow().snapshot().iter().any(|p| p.host == host));
+        if already {
+            continue;
+        }
+
+        let ipv4 = Ipv4Address::from_octets(ip);
+        let mut conn = OwnedTcpSocket::new(ap_stack, 1024, 1024);
+        conn.socket.set_timeout(Some(Duration::from_secs(3)));
+        if matches!(
+            with_timeout(Duration::from_secs(2), conn.socket.connect((ipv4, 8899))).await,
+            Ok(Ok(()))
+        ) {
+            let _ = conn.socket.write(b"~M601 S1\r\n~M115\r\n").await;
+            let mut buf = [0u8; 512];
+            let mut total = 0usize;
+            for _ in 0..4 {
+                match with_timeout(Duration::from_millis(500), conn.socket.read(&mut buf[total..])).await {
+                    Ok(Ok(0)) | Err(_) => break,
+                    Ok(Ok(n)) => {
+                        total += n;
+                        if total >= buf.len() {
+                            break;
+                        }
+                    }
+                    Ok(Err(_)) => break,
+                }
+            }
+            let _ = conn.socket.write(b"~M602\r\n").await;
+            conn.socket.abort();
+
+            let text = core::str::from_utf8(&buf[..total]).unwrap_or("");
+            let lower = text.to_ascii_lowercase();
+            let (model, default_name) = if lower.contains("dreamer") {
+                ("flashforge-dreamer", "Dreamer")
+            } else if lower.contains("adventurer") {
+                ("flashforge-adventurer3", "Adventurer 3")
+            } else {
+                ("flashforge-dreamer", "FlashForge")
+            };
+            let id = format!("ap-{}-{}-{}-{}", ip[0], ip[1], ip[2], ip[3]);
+            println!("Auto-discovered {} at {}:8899", default_name, host);
+            let printers = HUB.lock(|c| {
+                let mut hub = c.borrow_mut();
+                hub.register_printer(gprint::state::NewPrinterConfig {
+                    id,
+                    name: default_name.into(),
+                    model: model.into(),
+                    driver_id: "flashforge".into(),
+                    host,
+                    port: 8899,
+                });
+                hub.snapshot()
+            });
+            broadcast_json(&ServerMessage::PrintersSnapshot { printers });
+        } else {
+            conn.socket.abort();
         }
     }
 }
