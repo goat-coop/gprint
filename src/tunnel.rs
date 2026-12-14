@@ -24,17 +24,17 @@ impl TunnelEndpoint {
     /// ```
     /// use gprint::tunnel::TunnelEndpoint;
     ///
-    /// let ep = TunnelEndpoint::parse("https://goat.coop/", "23456789abcdefgh", Some("192.168.1.40")).unwrap();
+    /// let ep = TunnelEndpoint::parse("https://goat.coop/", "ApZ3E0", Some("192.168.1.40")).unwrap();
     /// assert!(ep.tls);
     /// assert_eq!(ep.host, "goat.coop");
     /// assert_eq!(ep.port, 443);
-    /// assert_eq!(ep.path, "/ws/bridge/23456789ABCDEFGH?lan_ip=192.168.1.40");
+    /// assert_eq!(ep.path, "/ws/bridge/ApZ3E0?lan_ip=192.168.1.40");
     ///
-    /// let local = TunnelEndpoint::parse("ws://127.0.0.1:8080", "23456789ABCDEFGH", None).unwrap();
+    /// let local = TunnelEndpoint::parse("ws://127.0.0.1:8080", "a_9-Z0", None).unwrap();
     /// assert!(!local.tls);
     /// assert_eq!(local.host, "127.0.0.1");
     /// assert_eq!(local.port, 8080);
-    /// assert_eq!(local.path, "/ws/bridge/23456789ABCDEFGH");
+    /// assert_eq!(local.path, "/ws/bridge/a_9-Z0");
     /// ```
     pub fn parse(base_url: &str, unit_code: &str, lan_ip: Option<&str>) -> Result<Self, &'static str> {
         let trimmed = base_url.trim();
@@ -68,7 +68,7 @@ impl TunnelEndpoint {
             (authority, default_port)
         };
 
-        let code = unit_code.trim().to_ascii_uppercase();
+        let code = unit_code.trim();
         if code.is_empty() {
             return Err("unit code cannot be empty");
         }
@@ -107,10 +107,10 @@ fn strip_prefix_ignore_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
 /// ```
 /// use gprint::tunnel::{build_ws_client_request, TunnelEndpoint};
 ///
-/// let ep = TunnelEndpoint::parse("https://goat.coop", "23456789ABCDEFGH", None).unwrap();
+/// let ep = TunnelEndpoint::parse("https://goat.coop", "ApZ3E0", None).unwrap();
 /// let raw = build_ws_client_request(&ep, "gyard_secret", "dGhlIHNhbXBsZSBub25jZQ==");
 /// let text = core::str::from_utf8(&raw).unwrap();
-/// assert!(text.starts_with("GET /ws/bridge/23456789ABCDEFGH HTTP/1.1\r\n"));
+/// assert!(text.starts_with("GET /ws/bridge/ApZ3E0 HTTP/1.1\r\n"));
 /// assert!(text.contains("Host: goat.coop\r\n"));
 /// assert!(text.contains("Authorization: Bearer gyard_secret\r\n"));
 /// assert!(text.contains("Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"));
