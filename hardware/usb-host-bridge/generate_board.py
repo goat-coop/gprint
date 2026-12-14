@@ -8,24 +8,30 @@ import heapq
 import math
 import os
 import struct
+import sys
 import uuid
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-BOARD_W = 66.0
-BOARD_H = 50.0
+BOARD_W = 50.0
+BOARD_H = 35.0
 CORNER_R = 2.0
 
-# Design rules (mm)
+# Design rules (mm) — OSH Park 2-layer compatible (6 mil trace/space, 10 mil drill, 5 mil ring, 15 mil edge)
 GRID = 0.25
 GW = int(round(BOARD_W / GRID))
 GH = int(round(BOARD_H / GRID))
-TRACE_SIG = 0.22
-TRACE_PWR = 0.35
-TRACE_USB = 0.25
-VIA_OD = 0.60
-VIA_DRILL = 0.30
+TRACE_SIG = 0.18
+TRACE_USB = 0.22
+TRACE_PWR = 0.28
+VIA_OD = 0.56
+VIA_DRILL = 0.28
+MIN_CLR = 0.1524
+MIN_EDGE = 0.3810
+MIN_DRILL_CLR = 0.2500
+ROUTE_EDGE_KEEPOUT = 0.75
+ROUTE_CLR = 0.17
 
 
 def uid() -> str:
@@ -124,17 +130,12 @@ def fp_lqfp48() -> List[Pad]:
     return pads
 
 
+def fp_0603() -> List[Pad]:
+    return [Pad("1", -0.775, 0.0, 0.80, 0.95), Pad("2", 0.775, 0.0, 0.80, 0.95)]
+
+
 def fp_0805() -> List[Pad]:
     return [Pad("1", -0.95, 0.0, 1.0, 1.3), Pad("2", 0.95, 0.0, 1.0, 1.3)]
-
-
-def fp_sot223() -> List[Pad]:
-    return [
-        Pad("1", -2.3, 3.15, 1.2, 2.0),
-        Pad("2", 0.0, 3.15, 1.2, 2.0),
-        Pad("3", 2.3, 3.15, 1.2, 2.0),
-        Pad("4", 0.0, -3.15, 3.6, 2.2),
-    ]
 
 
 def fp_sot23_5() -> List[Pad]:
@@ -167,8 +168,14 @@ def fp_xtal_3225() -> List[Pad]:
     ]
 
 
-def fp_tact_smd() -> List[Pad]:
-    return [Pad("1", -3.1, 0.0, 1.4, 1.8), Pad("2", 3.1, 0.0, 1.4, 1.8)]
+def fp_kmr2() -> List[Pad]:
+    """C&K KMR231GLFS 4.2x2.8 mm compact SMD tact switch (1-2 shorted, 3-4 shorted)."""
+    return [
+        Pad("1", -2.05, -0.8, 0.9, 0.9),
+        Pad("2", 2.05, -0.8, 0.9, 0.9),
+        Pad("3", -2.05, 0.8, 0.9, 0.9),
+        Pad("4", 2.05, 0.8, 0.9, 0.9),
+    ]
 
 
 def fp_usbc_16p() -> List[Pad]:
@@ -183,13 +190,13 @@ def fp_usbc_16p() -> List[Pad]:
         Pad("CC2", 1.25, -2.85, 0.30, 1.40),
         Pad("VBUS2", 2.40, -2.85, 0.55, 1.40),
         Pad("GND2", 3.20, -2.85, 0.60, 1.40),
-        Pad("SH1", -4.32, -1.80, 1.8, 2.2, shape="oval", kind="thru_hole", drill=1.1,
+        Pad("SH1", -4.32, -1.80, 1.7, 2.1, shape="oval", kind="thru_hole", drill=1.0,
             layers=("F.Cu", "B.Cu", "F.Mask", "B.Mask")),
-        Pad("SH2", 4.32, -1.80, 1.8, 2.2, shape="oval", kind="thru_hole", drill=1.1,
+        Pad("SH2", 4.32, -1.80, 1.7, 2.1, shape="oval", kind="thru_hole", drill=1.0,
             layers=("F.Cu", "B.Cu", "F.Mask", "B.Mask")),
-        Pad("SH3", -4.32, 1.80, 1.8, 2.2, shape="oval", kind="thru_hole", drill=1.1,
+        Pad("SH3", -4.32, 1.80, 1.7, 2.1, shape="oval", kind="thru_hole", drill=1.0,
             layers=("F.Cu", "B.Cu", "F.Mask", "B.Mask")),
-        Pad("SH4", 4.32, 1.80, 1.8, 2.2, shape="oval", kind="thru_hole", drill=1.1,
+        Pad("SH4", 4.32, 1.80, 1.7, 2.1, shape="oval", kind="thru_hole", drill=1.0,
             layers=("F.Cu", "B.Cu", "F.Mask", "B.Mask")),
     ]
 
@@ -222,30 +229,33 @@ def fp_pin_header(n: int) -> List[Pad]:
 
 
 def fp_mounting_hole() -> List[Pad]:
-    return [Pad("1", 0.0, 0.0, 5.2, 5.2, shape="circle", kind="thru_hole", drill=3.2,
+    return [Pad("1", 0.0, 0.0, 4.4, 4.4, shape="circle", kind="thru_hole", drill=2.7,
                 layers=("F.Cu", "B.Cu", "F.Mask", "B.Mask"))]
 
 
 # ---------------------------------------------------------------------------
-# Placement & Netlist
+# Placement & Netlist (50.0 x 35.0 mm compacted single-side assembly)
 # ---------------------------------------------------------------------------
 
 def build_design() -> List[Component]:
     comps: List[Component] = []
 
-    for idx, (mx, my) in enumerate([(3.5, 3.5), (62.5, 3.5), (3.5, 46.5), (62.5, 46.5)], 1):
-        c = Component(f"H{idx}", "MountingHole_M3", "MountingHole_3.2mm_M3", mx, my, 0,
-                      fp_mounting_hole(), 5.2, 5.2, smd_only=False, desc="M3 mounting hole")
+    for idx, (mx, my) in enumerate([(2.75, 2.75), (47.25, 2.75), (2.75, 32.25), (47.25, 32.25)], 1):
+        c = Component(f"H{idx}", "MountingHole_M2.5", "MountingHole_2.7mm_M2.5", mx, my, 0,
+                      fp_mounting_hole(), 4.4, 4.4, smd_only=False, desc="M2.5 mounting hole")
         c.pads[0].net = "GND"
         comps.append(c)
 
     u1 = Component("U1", "ESP32-C6-WROOM-1U", "Espressif:ESP32-C6-WROOM-1U",
-                   17.0, 18.0, 0.0, fp_esp32_c6_wroom_1u(), 18.0, 19.2,
+                   15.0, 11.25, 0.0, fp_esp32_c6_wroom_1u(), 18.0, 19.2,
                    lcsc="C5744943", desc="ESP32-C6 Wi-Fi 6 module w/ U.FL")
+    # Inter-chip UART/control lines use right-side non-strapping GPIO19..23 facing U2
+    # (instead of left-side strapping GPIO4/5), and GPIO23 -> CH32_BOOT0 enables UART ISP flashing.
     u1_nets = {
-        "1": "GND", "2": "+3V3", "3": "ESP_EN", "4": "CH32_TX_R", "5": "CH32_RX_R",
-        "6": "CH32_IRQ", "7": "CH32_NRST", "10": "ESP_IO8",
+        "1": "GND", "2": "+3V3", "3": "ESP_EN", "10": "ESP_IO8",
         "13": "ESP_DN", "14": "ESP_DP", "15": "ESP_BOOT", "16": "ESP_LED",
+        "17": "CH32_TX_R", "18": "CH32_RX_R", "19": "CH32_IRQ",
+        "20": "CH32_NRST", "21": "CH32_BOOT0",
         "24": "ESP_RXD0", "25": "ESP_TXD0",
         "28": "GND", "29": "GND",
     }
@@ -253,9 +263,11 @@ def build_design() -> List[Component]:
         p.net = u1_nets.get(p.num, "")
     comps.append(u1)
 
+    # Rotated 270 deg so PB6/PB7 (USBFS_DM/DP) face East directly into R5/R6 -> U6 -> J2,
+    # OSC_IN/OUT face North to Y1, and PA8..PA14 face South to U4/R12/R13/J4.
     u2 = Component("U2", "CH32V203C8T6", "Package_QFP:LQFP-48_7x7mm_P0.5mm",
-                   43.5, 25.0, 0.0, fp_lqfp48(), 7.0, 7.0,
-                   lcsc="C4924056", desc="CH32V203C8T6 RISC-V MCU w/ USBFS Host")
+                   33.0, 16.5, 270.0, fp_lqfp48(), 7.0, 7.0,
+                   lcsc="C3001172", desc="CH32V203C8T6 RISC-V MCU w/ USBFS Host")
     u2_nets = {
         "1": "+3V3", "5": "OSC_IN", "6": "OSC_OUT", "7": "CH32_NRST",
         "8": "GND", "9": "+3V3", "10": "CH32_IRQ",
@@ -269,15 +281,15 @@ def build_design() -> List[Component]:
         p.net = u2_nets.get(p.num, "")
     comps.append(u2)
 
-    u3 = Component("U3", "AMS1117-3.3", "Package_TO_SOT_SMD:SOT-223-3_TabPin2",
-                   5.5, 34.0, 0.0, fp_sot223(), 6.5, 3.5,
-                   lcsc="C6186", desc="3.3V 1A LDO Regulator")
-    for p, n in zip(u3.pads, ["GND", "+3V3", "+5V", "+3V3"]):
+    u3 = Component("U3", "AP2112K-3.3", "Package_TO_SOT_SMD:SOT-23-5",
+                   4.5, 26.5, 0.0, fp_sot23_5(), 2.9, 1.6,
+                   lcsc="C51118", desc="3.3V 600mA ceramic-stable LDO")
+    for p, n in zip(u3.pads, ["+5V", "GND", "+5V", "", "+3V3"]):
         p.net = n
     comps.append(u3)
 
     u4 = Component("U4", "SY6280AAC", "Package_TO_SOT_SMD:SOT-23-5",
-                   52.0, 14.5, 0.0, fp_sot23_5(), 2.9, 1.6,
+                   41.5, 26.5, 0.0, fp_sot23_5(), 2.9, 1.6,
                    lcsc="C73292", desc="5V USB Host current-limit switch")
     # SY6280AAC SOT-23-5 pinout per its datasheet: 1 OUT, 2 GND, 3 ISET, 4 EN, 5 IN.
     # IN takes +5V and OUT feeds the printer port, so swapping them back-feeds VBUS.
@@ -286,28 +298,28 @@ def build_design() -> List[Component]:
     comps.append(u4)
 
     u5 = Component("U5", "USBLC6-2SC6", "Package_TO_SOT_SMD:SOT-23-6",
-                   14.5, 37.5, 0.0, fp_sot23_6(), 2.9, 1.6,
+                   15.0, 24.75, 0.0, fp_sot23_6(), 2.9, 1.6,
                    lcsc="C7519", desc="USB ESD protection (USB-C)")
     for p, n in zip(u5.pads, ["USBC_DN", "GND", "USBC_DP", "USBC_DP", "+5V", "USBC_DN"]):
         p.net = n
     comps.append(u5)
 
     u6 = Component("U6", "USBLC6-2SC6", "Package_TO_SOT_SMD:SOT-23-6",
-                   52.5, 22.5, 0.0, fp_sot23_6(), 2.9, 1.6,
+                   41.0, 16.5, 90.0, fp_sot23_6(), 2.9, 1.6,
                    lcsc="C7519", desc="USB ESD protection (USB-A Host)")
     for p, n in zip(u6.pads, ["USBA_DN", "GND", "USBA_DP", "USBA_DP", "VBUS_HOST", "USBA_DN"]):
         p.net = n
     comps.append(u6)
 
     y1 = Component("Y1", "8MHz", "Crystal:Crystal_SMD_3225-4Pin_3.2x2.5mm",
-                   33.5, 22.0, 0.0, fp_xtal_3225(), 3.2, 2.5,
+                   32.25, 6.75, 0.0, fp_xtal_3225(), 3.2, 2.5,
                    lcsc="C115962", desc="8 MHz ±20ppm crystal")
     for p, n in zip(y1.pads, ["OSC_IN", "GND", "OSC_OUT", "GND"]):
         p.net = n
     comps.append(y1)
 
     j1 = Component("J1", "USB_C_Receptacle_USB2.0", "Connector_USB:USB_C_Receptacle_HRO_TYPE-C-31-M-12",
-                   17.0, 46.2, 0.0, fp_usbc_16p(), 9.0, 7.3, smd_only=False,
+                   15.0, 31.7, 0.0, fp_usbc_16p(), 9.0, 7.3, smd_only=False,
                    lcsc="C165948", desc="USB-C 5V + ESP32-C6 native USB")
     j1_nets = {
         "GND1": "GND", "GND2": "GND", "SH1": "GND", "SH2": "GND", "SH3": "GND", "SH4": "GND",
@@ -319,358 +331,593 @@ def build_design() -> List[Component]:
     comps.append(j1)
 
     j2 = Component("J2", "USB_A_Host", "Connector_USB:USB_A_Horizontal_THT",
-                   60.5, 25.0, 90.0, fp_usba_host(), 14.0, 10.0, smd_only=False,
+                   46.5, 16.5, 90.0, fp_usba_host(), 14.0, 10.0, smd_only=False,
                    lcsc="C2345", desc="USB-A Host port for 3D printer")
     j2_nets = {"1": "VBUS_HOST", "2": "USBA_DN", "3": "USBA_DP", "4": "GND", "SH1": "GND", "SH2": "GND"}
     for p in j2.pads:
         p.net = j2_nets[p.num]
     comps.append(j2)
 
-    j4 = Component("J4", "CH32_SWD_4P", "Connector_PinHeader_2.54mm:PinHeader_1x04_P2.54mm_Vertical",
-                   52.0, 44.5, 0.0, fp_pin_header(4), 10.2, 2.54, smd_only=False,
-                   desc="CH32V203 SWD (3V3,SWDIO,SWCLK,GND)")
-    for p, n in zip(j4.pads, ["+3V3", "SWDIO", "SWCLK", "GND"]):
-        p.net = n
-    comps.append(j4)
-
     j5 = Component("J5", "ESP_UART0_3P", "Connector_PinHeader_2.54mm:PinHeader_1x03_P2.54mm_Vertical",
-                   34.0, 44.5, 0.0, fp_pin_header(3), 7.62, 2.54, smd_only=False,
+                   26.5, 32.25, 0.0, fp_pin_header(3), 7.62, 2.54, smd_only=False,
                    desc="ESP32-C6 UART0 (TXD0,RXD0,GND)")
     for p, n in zip(j5.pads, ["ESP_TXD0", "ESP_RXD0", "GND"]):
         p.net = n
     comps.append(j5)
 
-    sw1 = Component("SW1", "SW_RST", "Button_Switch_SMD:SW_SPST_PTS645",
-                    4.0, 14.0, 90.0, fp_tact_smd(), 6.0, 3.5, desc="ESP32-C6 Reset")
-    sw1.pads[0].net, sw1.pads[1].net = "ESP_EN", "GND"
+    j4 = Component("J4", "CH32_SWD_4P", "Connector_PinHeader_2.54mm:PinHeader_1x04_P2.54mm_Vertical",
+                   38.0, 32.25, 0.0, fp_pin_header(4), 10.2, 2.54, smd_only=False,
+                   desc="CH32V203 SWD (3V3,SWDIO,SWCLK,GND)")
+    for p, n in zip(j4.pads, ["+3V3", "SWDIO", "SWCLK", "GND"]):
+        p.net = n
+    comps.append(j4)
+
+    sw1 = Component("SW1", "SW_RST", "Button_Switch_SMD:SW_SPST_CK_KMR2",
+                    2.5, 10.0, 90.0, fp_kmr2(), 4.2, 2.8,
+                    lcsc="C2936222", desc="ESP32-C6 Reset (KMR231GLFS)")
+    for p, n in zip(sw1.pads, ["ESP_EN", "ESP_EN", "GND", "GND"]):
+        p.net = n
     comps.append(sw1)
 
-    sw2 = Component("SW2", "SW_BOOT", "Button_Switch_SMD:SW_SPST_PTS645",
-                    4.0, 23.0, 90.0, fp_tact_smd(), 6.0, 3.5, desc="ESP32-C6 Boot")
-    sw2.pads[0].net, sw2.pads[1].net = "ESP_BOOT", "GND"
+    sw2 = Component("SW2", "SW_BOOT", "Button_Switch_SMD:SW_SPST_CK_KMR2",
+                    2.5, 16.5, 90.0, fp_kmr2(), 4.2, 2.8,
+                    lcsc="C2936222", desc="ESP32-C6 Boot (KMR231GLFS)")
+    for p, n in zip(sw2.pads, ["ESP_BOOT", "ESP_BOOT", "GND", "GND"]):
+        p.net = n
     comps.append(sw2)
 
-    def add_0805(ref: str, val: str, x: float, y: float, rot: float, n1: str, n2: str, desc: str = ""):
-        fp = "Resistor_SMD:R_0805_2012Metric" if ("R" in val or "k" in val) else "Capacitor_SMD:C_0805_2012Metric"
-        c = Component(ref, val, fp, x, y, rot, fp_0805(), 2.0, 1.25, desc=desc)
+    def add_passive(pkg: str, ref: str, val: str, x: float, y: float, rot: float, n1: str, n2: str, desc: str = ""):
+        is_res = "R" in val or "k" in val
+        if pkg == "0805":
+            fp = "Resistor_SMD:R_0805_2012Metric" if is_res else "Capacitor_SMD:C_0805_2012Metric"
+            c = Component(ref, val, fp, x, y, rot, fp_0805(), 2.0, 1.25, desc=desc)
+        else:
+            fp = "Resistor_SMD:R_0603_1608Metric" if is_res else "Capacitor_SMD:C_0603_1608Metric"
+            c = Component(ref, val, fp, x, y, rot, fp_0603(), 1.6, 0.8, desc=desc)
         c.pads[0].net, c.pads[1].net = n1, n2
         comps.append(c)
 
-    add_0805("R1", "5.1k", 10.2, 41.5, 90.0, "CC1", "GND", "USB-C CC1 5.1k")
-    add_0805("R2", "5.1k", 24.5, 41.5, 90.0, "CC2", "GND", "USB-C CC2 5.1k")
-    add_0805("R3", "22R", 10.5, 32.0, 0.0, "ESP_DN", "USBC_DN", "ESP32 USB D- 22R")
-    add_0805("R4", "22R", 10.5, 34.5, 0.0, "ESP_DP", "USBC_DP", "ESP32 USB D+ 22R")
-    add_0805("R5", "22R", 46.5, 16.0, 90.0, "HOST_DN", "USBA_DN", "USB Host D- 22R")
-    add_0805("R6", "22R", 43.5, 16.0, 90.0, "HOST_DP", "USBA_DP", "USB Host D+ 22R")
-    add_0805("R7", "10k", 4.0, 8.0, 0.0, "+3V3", "ESP_EN", "ESP32 EN pull-up")
-    add_0805("R8", "10k", 29.5, 10.5, 0.0, "+3V3", "ESP_BOOT", "ESP32 IO9 pull-up")
-    add_0805("R9", "10k", 29.5, 13.0, 0.0, "+3V3", "ESP_IO8", "ESP32 IO8 pull-up")
-    add_0805("R12", "33R", 31.0, 15.5, 0.0, "CH32_TX_R", "CH32_TX", "UART TX 33R")
-    add_0805("R13", "33R", 31.0, 18.0, 0.0, "CH32_RX_R", "CH32_RX", "UART RX 33R")
-    add_0805("R14", "10k", 33.5, 29.0, 0.0, "+3V3", "CH32_NRST", "CH32 NRST pull-up")
-    add_0805("R15", "10k", 39.5, 14.5, 90.0, "CH32_BOOT0", "GND", "CH32 BOOT0 pull-down")
-    add_0805("R16", "10k", 44.5, 33.5, 90.0, "CH32_BOOT1", "GND", "CH32 BOOT1 pull-down")
-    add_0805("R17", "10k", 52.0, 31.0, 0.0, "VBUS_EN", "GND", "VBUS_EN pull-down")
-    add_0805("R18", "6.8k", 56.5, 12.5, 0.0, "VBUS_ISET", "GND", "SY6280 ~1A limit")
-    add_0805("R19", "1k", 29.5, 31.0, 0.0, "+3V3", "LED_PWR_A", "PWR LED 1k")
-    add_0805("R20", "1k", 29.5, 34.0, 0.0, "ESP_LED", "LED_STS_A", "Status LED 1k")
+    add_passive("0603", "R1", "5.1k", 9.0, 28.0, 90.0, "CC1", "GND", "USB-C CC1 5.1k")
+    add_passive("0603", "R2", "5.1k", 21.0, 28.0, 90.0, "CC2", "GND", "USB-C CC2 5.1k")
+    add_passive("0603", "R3", "22R", 9.5, 23.0, 0.0, "ESP_DN", "USBC_DN", "ESP32 USB D- 22R")
+    add_passive("0603", "R4", "22R", 9.5, 25.0, 0.0, "ESP_DP", "USBC_DP", "ESP32 USB D+ 22R")
+    add_passive("0603", "R5", "22R", 39.5, 20.5, 0.0, "HOST_DN", "USBA_DN", "USB Host D- 22R")
+    add_passive("0603", "R6", "22R", 39.5, 12.5, 0.0, "HOST_DP", "USBA_DP", "USB Host D+ 22R")
+    add_passive("0603", "R7", "10k", 3.5, 6.25, 0.0, "+3V3", "ESP_EN", "ESP32 EN pull-up")
+    add_passive("0603", "R8", "10k", 25.5, 23.0, 0.0, "+3V3", "ESP_BOOT", "ESP32 IO9 pull-up")
+    add_passive("0603", "R9", "10k", 3.5, 20.5, 0.0, "+3V3", "ESP_IO8", "ESP32 IO8 pull-up")
+    add_passive("0603", "R12", "33R", 29.0, 24.5, 0.0, "CH32_TX_R", "CH32_TX", "UART TX 33R")
+    add_passive("0603", "R13", "33R", 29.0, 26.5, 0.0, "CH32_RX_R", "CH32_RX", "UART RX 33R")
+    add_passive("0603", "R14", "10k", 36.75, 8.75, 0.0, "+3V3", "CH32_NRST", "CH32 NRST pull-up")
+    add_passive("0603", "R15", "10k", 41.25, 9.75, 0.0, "CH32_BOOT0", "GND", "CH32 BOOT0 pull-down")
+    add_passive("0603", "R16", "10k", 26.25, 21.0, 0.0, "CH32_BOOT1", "GND", "CH32 BOOT1 pull-down")
+    add_passive("0603", "R17", "10k", 36.5, 26.0, 0.0, "VBUS_EN", "GND", "VBUS_EN pull-down")
+    add_passive("0603", "R18", "6.8k", 45.25, 26.5, 90.0, "VBUS_ISET", "GND", "SY6280 ~1A limit")
+    add_passive("0603", "R19", "1k", 24.5, 28.5, 0.0, "+3V3", "LED_PWR_A", "PWR LED 1k")
+    add_passive("0603", "R20", "1k", 29.0, 28.5, 0.0, "ESP_LED", "LED_STS_A", "Status LED 1k")
 
-    d1 = Component("D1", "LED_RED", "LED_SMD:LED_0805_2012Metric", 29.5, 37.0, 0.0, fp_0805(), 2.0, 1.25, desc="Power LED")
+    d1 = Component("D1", "LED_RED", "LED_SMD:LED_0603_1608Metric", 21.0, 24.5, 0.0, fp_0603(), 1.6, 0.8, desc="Power LED")
     d1.pads[0].net, d1.pads[1].net = "LED_PWR_A", "GND"
     comps.append(d1)
-    d2 = Component("D2", "LED_GRN", "LED_SMD:LED_0805_2012Metric", 29.5, 40.0, 0.0, fp_0805(), 2.0, 1.25, desc="Status LED")
+    d2 = Component("D2", "LED_GRN", "LED_SMD:LED_0603_1608Metric", 21.0, 22.75, 0.0, fp_0603(), 1.6, 0.8, desc="Status LED")
     d2.pads[0].net, d2.pads[1].net = "LED_STS_A", "GND"
     comps.append(d2)
 
-    add_0805("C1", "10uF", 4.5, 41.5, 90.0, "+5V", "GND", "LDO input 10uF")
-    add_0805("C2", "22uF", 7.8, 41.5, 90.0, "+3V3", "GND", "LDO output 22uF")
-    add_0805("C3", "10uF", 12.5, 7.5, 90.0, "+3V3", "GND", "ESP32 3V3 10uF")
-    add_0805("C4", "100nF", 15.0, 7.5, 90.0, "+3V3", "GND", "ESP32 3V3 100nF")
-    add_0805("C5", "1uF", 4.0, 28.0, 0.0, "ESP_EN", "GND", "ESP32 EN 1uF")
-    add_0805("C6", "100nF", 36.5, 32.5, 90.0, "+3V3", "GND", "CH32 VDD1 100nF")
-    add_0805("C7", "100nF", 52.0, 27.5, 0.0, "+3V3", "GND", "CH32 VDD2 100nF")
-    add_0805("C8", "100nF", 37.5, 11.5, 90.0, "+3V3", "GND", "CH32 VDDA 100nF")
-    add_0805("C9", "18pF", 33.5, 17.5, 90.0, "OSC_IN", "GND", "8MHz XTAL C1")
-    add_0805("C10", "18pF", 33.5, 25.5, 90.0, "OSC_OUT", "GND", "8MHz XTAL C2")
-    add_0805("C11", "100nF", 33.5, 32.5, 90.0, "CH32_NRST", "GND", "CH32 NRST 100nF")
-    add_0805("C12", "22uF", 56.5, 17.0, 90.0, "VBUS_HOST", "GND", "USB Host VBUS 22uF")
+    add_passive("0805", "C1", "10uF", 7.0, 31.25, 90.0, "+5V", "GND", "LDO input 10uF")
+    add_passive("0805", "C2", "22uF", 7.0, 27.0, 90.0, "+3V3", "GND", "LDO output 22uF")
+    add_passive("0805", "C3", "10uF", 28.5, 2.25, 0.0, "+3V3", "GND", "ESP32 3V3 10uF")
+    add_passive("0603", "C4", "100nF", 28.5, 4.25, 0.0, "+3V3", "GND", "ESP32 3V3 100nF")
+    add_passive("0603", "C5", "1uF", 5.5, 22.5, 0.0, "ESP_EN", "GND", "ESP32 EN 1uF")
+    add_passive("0603", "C6", "100nF", 26.25, 11.25, 0.0, "+3V3", "GND", "CH32 VDD1 100nF")
+    add_passive("0603", "C7", "100nF", 33.5, 24.5, 90.0, "+3V3", "GND", "CH32 VDD2 100nF")
+    add_passive("0603", "C8", "100nF", 37.5, 6.25, 0.0, "+3V3", "GND", "CH32 VDDA 100nF")
+    add_passive("0603", "C9", "18pF", 28.5, 6.75, 90.0, "OSC_IN", "GND", "8MHz XTAL C1")
+    add_passive("0603", "C10", "18pF", 35.0, 3.75, 0.0, "OSC_OUT", "GND", "8MHz XTAL C2")
+    add_passive("0603", "C11", "100nF", 39.25, 3.5, 0.0, "CH32_NRST", "GND", "CH32 NRST 100nF")
+    add_passive("0805", "C12", "22uF", 41.5, 22.75, 0.0, "VBUS_HOST", "GND", "USB Host VBUS 22uF")
 
     return comps
 
 
 # ---------------------------------------------------------------------------
-# 2-Layer Grid A* Autorouter (0.25 mm grid, zero-crossing guarantee)
+# Shared Exact 2D Geometry Helpers (used by Router and DRC)
 # ---------------------------------------------------------------------------
 
-def snap(v: float) -> int:
-    return max(2, min(GW - 3 if v == v else 2, int(round(v / GRID))))
+def dist_pt_seg(px: float, py: float, x1: float, y1: float, x2: float, y2: float) -> float:
+    dx, dy = x2 - x1, y2 - y1
+    l2 = dx * dx + dy * dy
+    if l2 <= 1e-12:
+        return math.hypot(px - x1, py - y1)
+    u = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / l2))
+    return math.hypot(px - (x1 + u * dx), py - (y1 + u * dy))
 
 
-def route_board(comps: List[Component]) -> Tuple[List[Track], List[Via]]:
+def dist_pt_pad(px: float, py: float, wx: float, wy: float, ww: float, wh: float, shape: str) -> float:
+    if shape == "circle":
+        return max(0.0, math.hypot(px - wx, py - wy) - ww / 2.0)
+    if shape == "oval":
+        r = min(ww, wh) / 2.0
+        if ww >= wh:
+            half_seg = (ww - wh) / 2.0
+            return max(0.0, dist_pt_seg(px, py, wx - half_seg, wy, wx + half_seg, wy) - r)
+        half_seg = (wh - ww) / 2.0
+        return max(0.0, dist_pt_seg(px, py, wx, wy - half_seg, wx, wy + half_seg) - r)
+    dx = max(0.0, abs(px - wx) - ww / 2.0)
+    dy = max(0.0, abs(py - wy) - wh / 2.0)
+    return math.hypot(dx, dy)
+
+
+def _ccw(ax: float, ay: float, bx: float, by: float, cx: float, cy: float) -> float:
+    return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+
+
+def _on_seg(ax: float, ay: float, bx: float, by: float, cx: float, cy: float) -> bool:
+    return (min(ax, bx) - 1e-9 <= cx <= max(ax, bx) + 1e-9 and
+            min(ay, by) - 1e-9 <= cy <= max(ay, by) + 1e-9)
+
+
+def dist_seg_seg(ax1: float, ay1: float, ax2: float, ay2: float,
+                 bx1: float, by1: float, bx2: float, by2: float) -> float:
+    d1 = _ccw(bx1, by1, bx2, by2, ax1, ay1)
+    d2 = _ccw(bx1, by1, bx2, by2, ax2, ay2)
+    d3 = _ccw(ax1, ay1, ax2, ay2, bx1, by1)
+    d4 = _ccw(ax1, ay1, ax2, ay2, bx2, by2)
+    if ((d1 > 0 and d2 < 0) or (d1 < 0 and d2 > 0)) and ((d3 > 0 and d4 < 0) or (d3 < 0 and d4 > 0)):
+        return 0.0
+    if abs(d1) < 1e-9 and _on_seg(bx1, by1, bx2, by2, ax1, ay1):
+        return 0.0
+    if abs(d2) < 1e-9 and _on_seg(bx1, by1, bx2, by2, ax2, ay2):
+        return 0.0
+    if abs(d3) < 1e-9 and _on_seg(ax1, ay1, ax2, ay2, bx1, by1):
+        return 0.0
+    if abs(d4) < 1e-9 and _on_seg(ax1, ay1, ax2, ay2, bx2, by2):
+        return 0.0
+    return min(
+        dist_pt_seg(ax1, ay1, bx1, by1, bx2, by2),
+        dist_pt_seg(ax2, ay2, bx1, by1, bx2, by2),
+        dist_pt_seg(bx1, by1, ax1, ay1, ax2, ay2),
+        dist_pt_seg(bx2, by2, ax1, ay1, ax2, ay2),
+    )
+
+
+def dist_seg_pad(x1: float, y1: float, x2: float, y2: float,
+                 wx: float, wy: float, ww: float, wh: float, shape: str) -> float:
+    if shape == "circle":
+        return max(0.0, dist_pt_seg(wx, wy, x1, y1, x2, y2) - ww / 2.0)
+    if shape == "oval":
+        r = min(ww, wh) / 2.0
+        if ww >= wh:
+            h = (ww - wh) / 2.0
+            return max(0.0, dist_seg_seg(x1, y1, x2, y2, wx - h, wy, wx + h, wy) - r)
+        h = (wh - ww) / 2.0
+        return max(0.0, dist_seg_seg(x1, y1, x2, y2, wx, wy - h, wx, wy + h) - r)
+    rx0, ry0, rx1, ry1 = wx - ww / 2.0, wy - wh / 2.0, wx + ww / 2.0, wy + wh / 2.0
+    if (rx0 <= x1 <= rx1 and ry0 <= y1 <= ry1) or (rx0 <= x2 <= rx1 and ry0 <= y2 <= ry1):
+        return 0.0
+    edges = [
+        (rx0, ry0, rx1, ry0),
+        (rx1, ry0, rx1, ry1),
+        (rx1, ry1, rx0, ry1),
+        (rx0, ry1, rx0, ry0),
+    ]
+    return min(dist_seg_seg(x1, y1, x2, y2, ex1, ey1, ex2, ey2) for ex1, ey1, ex2, ey2 in edges)
+
+
+def dist_pad_pad(a: Tuple[float, float, float, float, str],
+                 b: Tuple[float, float, float, float, str]) -> float:
+    awx, awy, aww, awh, ash = a
+    bwx, bwy, bww, bwh, bsh = b
+    if ash == "rect" and bsh == "rect":
+        dx = max(0.0, abs(awx - bwx) - (aww + bww) / 2.0)
+        dy = max(0.0, abs(awy - bwy) - (awh + bwh) / 2.0)
+        return math.hypot(dx, dy)
+    if ash == "circle" and bsh == "circle":
+        return max(0.0, math.hypot(awx - bwx, awy - bwy) - (aww + bww) / 2.0)
+    if ash == "circle":
+        return max(0.0, dist_pt_pad(awx, awy, bwx, bwy, bww, bwh, bsh) - aww / 2.0)
+    if bsh == "circle":
+        return max(0.0, dist_pt_pad(bwx, bwy, awx, awy, aww, awh, ash) - bww / 2.0)
+    # oval vs rect or oval vs oval
+    if ash == "oval":
+        r = min(aww, awh) / 2.0
+        if aww >= awh:
+            h = (aww - awh) / 2.0
+            return max(0.0, dist_seg_pad(awx - h, awy, awx + h, awy, bwx, bwy, bww, bwh, bsh) - r)
+        h = (awh - aww) / 2.0
+        return max(0.0, dist_seg_pad(awx, awy - h, awx, awy + h, bwx, bwy, bww, bwh, bsh) - r)
+    r = min(bww, bwh) / 2.0
+    if bww >= bwh:
+        h = (bww - bwh) / 2.0
+        return max(0.0, dist_seg_pad(bwx - h, bwy, bwx + h, bwy, awx, awy, aww, awh, ash) - r)
+    h = (bwh - bww) / 2.0
+    return max(0.0, dist_seg_pad(bwx, bwy - h, bwx, bwy + h, awx, awy, aww, awh, ash) - r)
+
+
+def pt_edge_clearance(x: float, y: float) -> float:
+    """Signed distance inside the rounded-rectangle board outline (negative if outside)."""
+    d = min(x, BOARD_W - x, y, BOARD_H - y)
+    cx = CORNER_R if x < CORNER_R else (BOARD_W - CORNER_R if x > BOARD_W - CORNER_R else None)
+    cy = CORNER_R if y < CORNER_R else (BOARD_H - CORNER_R if y > BOARD_H - CORNER_R else None)
+    if cx is not None and cy is not None:
+        d = min(d, CORNER_R - math.hypot(x - cx, y - cy))
+    return d
+
+
+# ---------------------------------------------------------------------------
+# 2-Layer Turn-Penalized Grid A* Autorouter (0.25 mm grid, exact clearance sets)
+# ---------------------------------------------------------------------------
+
+def route_board(comps: List[Component]) -> Tuple[List[Track], List[Via], int]:
     tracks: List[Track] = []
     vias: List[Via] = []
-
-    # 1. Pre-create fanout stubs for fine-pitch pads (LQFP-48 and USB-C) and GND vias
-    # Map (c.ref, p.num) -> (layer, gx, gy) entry point on 0.25 mm grid
-    entry_pts: Dict[Tuple[str, str], Tuple[int, int, int]] = {}  # (layer_idx 0=F,1=B, gx, gy)
+    comp_map = {c.ref: c for c in comps}
+    pad_map = {(c.ref, p.num): (c, p) for c in comps for p in c.pads}
 
     def add_seg(x1: float, y1: float, x2: float, y2: float, w: float, layer: str, net: str):
         if abs(x1 - x2) > 1e-4 or abs(y1 - y2) > 1e-4:
             tracks.append(Track(round(x1, 3), round(y1, 3), round(x2, 3), round(y2, 3), w, layer, net))
 
+    def snap_pt(x: float, y: float) -> Tuple[int, int]:
+        return (
+            max(3, min(GW - 4, int(round(x / GRID)))),
+            max(3, min(GH - 4, int(round(y / GRID)))),
+        )
+
+    def net_w(net: str) -> float:
+        if net in ("+3V3", "+5V", "VBUS_HOST"):
+            return TRACE_PWR
+        if "DN" in net or "DP" in net:
+            return TRACE_USB
+        return TRACE_SIG
+
+    # 1. Pre-create planar bridges, fanouts, and GND thermal/return vias
+    # Map (c.ref, p.num) -> (layer_idx 0=F, 1=B, gx, gy); exclude already bridged duplicate pads.
+    entry_pts: Dict[Tuple[str, str], Tuple[int, int, int]] = {}
+    bridged_skip: Set[Tuple[str, str]] = set()
+
+    # U1 central thermal pad: stitch 3x3 copper sub-pads + 4 thermal vias
+    u1_29_pts = [comp_map["U1"].world_pad(p) for p in comp_map["U1"].pads if p.num == "29"]
+    xs_29 = sorted({round(wp[0], 3) for wp in u1_29_pts})
+    ys_29 = sorted({round(wp[1], 3) for wp in u1_29_pts})
+    for y29 in ys_29:
+        add_seg(xs_29[0], y29, xs_29[-1], y29, TRACE_PWR, "F.Cu", "GND")
+    for x29 in xs_29:
+        add_seg(x29, ys_29[0], x29, ys_29[-1], TRACE_PWR, "F.Cu", "GND")
+    for vx, vy in [(13.5, 8.75), (13.5, 10.0), (14.75, 8.75), (14.75, 10.0)]:
+        vias.append(Via(vx, vy, "GND"))
+
+    # SW1 & SW2 internal 1-2 signal jumpers on F.Cu
+    for sw_ref in ("SW1", "SW2"):
+        c1, p1 = pad_map[(sw_ref, "1")]
+        _, p2 = pad_map[(sw_ref, "2")]
+        x1, y1, _, _ = c1.world_pad(p1)
+        x2, y2, _, _ = c1.world_pad(p2)
+        add_seg(x1, y1, x2, y2, TRACE_SIG, "F.Cu", p1.net)
+        bridged_skip.add((sw_ref, "2"))
+
+    # J1 planar F.Cu USB-C horseshoe bridge (0 vias on USB-C D+/D-)
+    j1 = comp_map["J1"]
+    dn2_x, dn2_y, _, _ = j1.world_pad(pad_map[("J1", "DN2")][1])
+    dn1_x, dn1_y, _, _ = j1.world_pad(pad_map[("J1", "DN1")][1])
+    add_seg(dn2_x, dn2_y, dn2_x, 27.50, TRACE_SIG, "F.Cu", "USBC_DN")
+    add_seg(dn2_x, 27.50, dn1_x, 27.50, TRACE_SIG, "F.Cu", "USBC_DN")
+    add_seg(dn1_x, 27.50, dn1_x, dn1_y, TRACE_SIG, "F.Cu", "USBC_DN")
+    gx_dn, gy_dn = snap_pt(dn2_x, 27.50)
+    entry_pts[("J1", "DN2")] = (0, gx_dn, gy_dn)
+    bridged_skip.add(("J1", "DN1"))
+
+    dp1_x, dp1_y, _, _ = j1.world_pad(pad_map[("J1", "DP1")][1])
+    dp2_x, dp2_y, _, _ = j1.world_pad(pad_map[("J1", "DP2")][1])
+    add_seg(dp1_x, dp1_y, dp1_x, 30.00, TRACE_SIG, "F.Cu", "USBC_DP")
+    add_seg(dp1_x, 30.00, dp2_x, 30.00, TRACE_SIG, "F.Cu", "USBC_DP")
+    add_seg(dp2_x, 30.00, dp2_x, dp2_y, TRACE_SIG, "F.Cu", "USBC_DP")
+    add_seg(dp2_x, dp2_y, dp2_x, 27.50, TRACE_SIG, "F.Cu", "USBC_DP")
+    gx_dp, gy_dp = snap_pt(dp2_x, 27.50)
+    entry_pts[("J1", "DP2")] = (0, gx_dp, gy_dp)
+    bridged_skip.add(("J1", "DP1"))
+
+    # U5 & U6 flow-through ESD F.Cu bridges (1<->6 DN, 3<->4 DP)
+    for esd_ref in ("U5", "U6"):
+        for a_num, b_num in (("1", "6"), ("3", "4")):
+            c_esd, pa = pad_map[(esd_ref, a_num)]
+            _, pb = pad_map[(esd_ref, b_num)]
+            ax, ay, _, _ = c_esd.world_pad(pa)
+            bx, by, _, _ = c_esd.world_pad(pb)
+            add_seg(ax, ay, bx, by, TRACE_USB, "F.Cu", pa.net)
+            bridged_skip.add((esd_ref, b_num))
+
     for c in comps:
         for p in c.pads:
-            wx, wy, ww, wh = c.world_pad(p)
+            wx, wy, _, _ = c.world_pad(p)
             if p.net == "GND" and p.kind == "smd":
                 if c.ref == "U1" and p.num == "29":
                     continue
                 if c.ref == "U1":
-                    vx = wx - 1.5 if p.x < 0 else wx + 1.5
-                    add_seg(wx, wy, vx, wy, TRACE_PWR, "F.Cu", "GND")
-                    vias.append(Via(round(vx, 3), round(wy, 3), "GND"))
+                    if p.num == "1":
+                        vx, vy = wx, 1.50
+                    else:
+                        vx, vy = wx + 1.50, wy
+                    add_seg(wx, wy, vx, vy, TRACE_PWR, "F.Cu", "GND")
+                    vias.append(Via(round(vx, 3), round(vy, 3), "GND"))
                 elif c.ref == "U2":
-                    vx = wx - 1.5 if p.x < -3 else (wx + 1.5 if p.x > 3 else wx)
-                    vy = wy + 1.5 if p.y > 3 else (wy - 1.5 if p.y < -3 else wy)
+                    # U2 is rotated 270 deg: compute inward vector from world offsets and step to (vx, vy)
+                    dx_w = wx - c.x
+                    dy_w = wy - c.y
+                    vx = wx + 1.50 if dx_w < -3.0 else (wx - 1.50 if dx_w > 3.0 else wx)
+                    vy = wy + 1.50 if dy_w < -3.0 else (wy - 1.50 if dy_w > 3.0 else wy)
                     add_seg(wx, wy, vx, vy, TRACE_SIG, "F.Cu", "GND")
-                    vias.append(Via(round(vx, 3), round(wy, 3), "GND"))
+                    vias.append(Via(round(vx, 3), round(vy, 3), "GND"))
                 else:
                     vias.append(Via(round(wx, 3), round(wy, 3), "GND"))
                 continue
 
-            if not p.net or p.net == "GND":
+            if not p.net or p.net == "GND" or (c.ref, p.num) in bridged_skip or (c.ref, p.num) in entry_pts:
                 continue
 
             if c.ref == "U2":
-                # Fanout outward by 1.25 mm on F.Cu
-                fx, fy = wx, wy
-                if p.x < -3:
-                    fx = wx - 1.25
-                elif p.x > 3:
-                    fx = wx + 1.25
-                elif p.y < -3:
-                    fy = wy - 1.25
-                elif p.y > 3:
-                    fy = wy + 1.25
-                gx = int(round(fx / GRID))
-                gy = int(round(fy / GRID))
+                dx_w = wx - c.x
+                dy_w = wy - c.y
+                fan = 1.75 if p.num == "9" else 1.25
+                fx = wx - fan if dx_w < -3.0 else (wx + fan if dx_w > 3.0 else wx)
+                fy = wy - fan if dy_w < -3.0 else (wy + fan if dy_w > 3.0 else wy)
+                gx, gy = snap_pt(fx, fy)
                 add_seg(wx, wy, gx * GRID, gy * GRID, TRACE_SIG, "F.Cu", p.net)
                 entry_pts[(c.ref, p.num)] = (0, gx, gy)
             elif c.ref == "J1" and p.kind == "smd":
-                # Fanout upward from USB-C signal pads
-                fy = wy - 1.5
-                gx = int(round(wx / GRID))
-                gy = int(round(fy / GRID))
-                add_seg(wx, wy, gx * GRID, gy * GRID, TRACE_SIG, "F.Cu", p.net)
+                fy = wy - 1.50
+                gx, gy = snap_pt(wx, fy)
+                w_stub = TRACE_PWR if p.net == "+5V" else TRACE_SIG
+                add_seg(wx, wy, gx * GRID, gy * GRID, w_stub, "F.Cu", p.net)
                 entry_pts[(c.ref, p.num)] = (0, gx, gy)
             else:
-                gx = int(round(wx / GRID))
-                gy = int(round(wy / GRID))
+                gx, gy = snap_pt(wx, wy)
                 if abs(wx - gx * GRID) > 0.02 or abs(wy - gy * GRID) > 0.02:
                     add_seg(wx, wy, gx * GRID, gy * GRID, TRACE_SIG, "F.Cu", p.net)
                 entry_pts[(c.ref, p.num)] = (0, gx, gy)
 
-    # U1 central thermal vias
-    for vx, vy in [(14.5, 14.5), (16.5, 14.5), (14.5, 16.5), (16.5, 16.5)]:
-        vias.append(Via(vx, vy, "GND"))
+    # 2. Exact set-based clearance grids for 0.25 mm autorouting
+    valid_cell = [[pt_edge_clearance(x * GRID, y * GRID) >= ROUTE_EDGE_KEEPOUT - 1e-6
+                   for x in range(GW)] for y in range(GH)]
+    drill_blocked = [[False] * GW for _ in range(GH)]
+    for c in comps:
+        for p in c.pads:
+            if p.kind == "thru_hole" and p.drill > 0:
+                wx, wy, _, _ = c.world_pad(p)
+                dr = (p.drill + VIA_DRILL) / 2.0 + MIN_DRILL_CLR + 0.02
+                x0 = max(0, int(math.floor((wx - dr) / GRID)))
+                x1 = min(GW - 1, int(math.ceil((wx + dr) / GRID)))
+                y0 = max(0, int(math.floor((wy - dr) / GRID)))
+                y1 = min(GH - 1, int(math.ceil((wy + dr) / GRID)))
+                for gy in range(y0, y1 + 1):
+                    for gx in range(x0, x1 + 1):
+                        if math.hypot(gx * GRID - wx, gy * GRID - wy) < dr:
+                            drill_blocked[gy][gx] = True
 
-    # 2. Build occupancy grids: owner[layer][y][x] = net_name or "__BLOCK__"
-    owner: List[List[List[Optional[str]]]] = [
-        [[None] * GW for _ in range(GH)],
-        [[None] * GW for _ in range(GH)],
-    ]
+    pad_near: List[List[List[Set[str]]]] = [[[[set()][0] for _ in range(GW)] for _ in range(GH)] for _ in (0, 1)]
+    via_pad_near: List[List[List[Set[str]]]] = [[[[set()][0] for _ in range(GW)] for _ in range(GH)] for _ in (0, 1)]
+    dyn_track_near: List[List[List[Set[str]]]] = [[[[set()][0] for _ in range(GW)] for _ in range(GH)] for _ in (0, 1)]
+    dyn_via_near: List[List[List[Set[str]]]] = [[[[set()][0] for _ in range(GW)] for _ in range(GH)] for _ in (0, 1)]
 
-    # Mark board margin (0.75 mm keepout from edges)
-    for y in range(GH):
-        for x in range(GW):
-            if x < 3 or x >= GW - 3 or y < 3 or y >= GH - 3:
-                owner[0][y][x] = "__BLOCK__"
-                owner[1][y][x] = "__BLOCK__"
+    max_track_r = TRACE_PWR / 2.0 + ROUTE_CLR
+    max_via_r = VIA_OD / 2.0 + ROUTE_CLR
 
-    # Mark component pads + 0.18 mm clearance
     for c in comps:
         for p in c.pads:
             wx, wy, ww, wh = c.world_pad(p)
-            pad_net = p.net if p.net else "__BLOCK__"
-            clr = 0.18
-            x0 = max(0, int(math.floor((wx - ww / 2 - clr) / GRID)))
-            x1 = min(GW - 1, int(math.ceil((wx + ww / 2 + clr) / GRID)))
-            y0 = max(0, int(math.floor((wy - wh / 2 - clr) / GRID)))
-            y1 = min(GH - 1, int(math.ceil((wy + wh / 2 + clr) / GRID)))
-            for l_name in ("F.Cu", "B.Cu"):
-                if l_name in p.layers:
-                    li = 0 if l_name == "F.Cu" else 1
-                    for gy in range(y0, y1 + 1):
-                        for gx in range(x0, x1 + 1):
-                            if owner[li][gy][gx] is None or pad_net == "__BLOCK__":
-                                owner[li][gy][gx] = pad_net
+            net_tag = p.net if p.net else "__NC__"
+            pad_r = max_track_r
+            v_r = max_via_r
+            x0 = max(0, int(math.floor((wx - ww / 2.0 - v_r) / GRID)))
+            x1 = min(GW - 1, int(math.ceil((wx + ww / 2.0 + v_r) / GRID)))
+            y0 = max(0, int(math.floor((wy - wh / 2.0 - v_r) / GRID)))
+            y1 = min(GH - 1, int(math.ceil((wy + wh / 2.0 + v_r) / GRID)))
+            layers_idx = [li for li, ln in ((0, "F.Cu"), (1, "B.Cu")) if ln in p.layers]
+            for gy in range(y0, y1 + 1):
+                py = gy * GRID
+                for gx in range(x0, x1 + 1):
+                    px = gx * GRID
+                    d = dist_pt_pad(px, py, wx, wy, ww, wh, p.shape)
+                    if d < pad_r:
+                        for li in layers_idx:
+                            pad_near[li][gy][gx].add(net_tag)
+                    if d < v_r:
+                        for li in layers_idx:
+                            via_pad_near[li][gy][gx].add(net_tag)
 
-    # Mark GND vias on both layers
-    for v in vias:
-        gx, gy = int(round(v.x / GRID)), int(round(v.y / GRID))
-        for dy in range(-1, 2):
-            for dx in range(-1, 2):
-                if 0 <= gx + dx < GW and 0 <= gy + dy < GH:
-                    for li in (0, 1):
-                        if owner[li][gy + dy][gx + dx] is None:
-                            owner[li][gy + dy][gx + dx] = "GND"
-
-    # Mark fanout stubs in owner
-    for t in tracks:
+    def stamp_track(t: Track):
         li = 0 if t.layer == "F.Cu" else 1
-        steps = max(1, int(math.ceil(math.hypot(t.x2 - t.x1, t.y2 - t.y1) / (GRID * 0.5))))
-        for s in range(steps + 1):
-            u = s / steps
-            gx = int(round((t.x1 + u * (t.x2 - t.x1)) / GRID))
-            gy = int(round((t.y1 + u * (t.y2 - t.y1)) / GRID))
-            if 0 <= gx < GW and 0 <= gy < GH:
-                owner[li][gy][gx] = t.net
+        eff_w = max(t.w, net_w(t.net))
+        trk_r = eff_w / 2.0 + max_track_r
+        via_r = eff_w / 2.0 + max_via_r
+        x0 = max(0, int(math.floor((min(t.x1, t.x2) - via_r) / GRID)))
+        x1 = min(GW - 1, int(math.ceil((max(t.x1, t.x2) + via_r) / GRID)))
+        y0 = max(0, int(math.floor((min(t.y1, t.y2) - via_r) / GRID)))
+        y1 = min(GH - 1, int(math.ceil((max(t.y1, t.y2) + via_r) / GRID)))
+        for gy in range(y0, y1 + 1):
+            py = gy * GRID
+            for gx in range(x0, x1 + 1):
+                d = dist_pt_seg(gx * GRID, py, t.x1, t.y1, t.x2, t.y2)
+                if d < trk_r:
+                    dyn_track_near[li][gy][gx].add(t.net)
+                if d < via_r:
+                    dyn_via_near[li][gy][gx].add(t.net)
 
-    # Group net terminals
-    nets: Dict[str, List[Tuple[int, int, int]]] = {}
+    def stamp_via(v: Via):
+        trk_r = v.od / 2.0 + max_track_r
+        via_r = v.od / 2.0 + max_via_r
+        x0 = max(0, int(math.floor((v.x - via_r) / GRID)))
+        x1 = min(GW - 1, int(math.ceil((v.x + via_r) / GRID)))
+        y0 = max(0, int(math.floor((v.y - via_r) / GRID)))
+        y1 = min(GH - 1, int(math.ceil((v.y + via_r) / GRID)))
+        for gy in range(y0, y1 + 1):
+            py = gy * GRID
+            for gx in range(x0, x1 + 1):
+                d = math.hypot(gx * GRID - v.x, py - v.y)
+                if d < trk_r:
+                    dyn_track_near[0][gy][gx].add(v.net)
+                    dyn_track_near[1][gy][gx].add(v.net)
+                if d < via_r:
+                    dyn_via_near[0][gy][gx].add(v.net)
+                    dyn_via_near[1][gy][gx].add(v.net)
+                if d < v.drill + MIN_DRILL_CLR + 0.02:
+                    drill_blocked[gy][gx] = True
+
+    for t in tracks:
+        stamp_track(t)
+    for v in vias:
+        stamp_via(v)
+
+    # Group net terminals (THT pads can be entered on either layer)
+    nets: Dict[str, List[Set[Tuple[int, int, int]]]] = {}
     for (ref, pnum), pt in entry_pts.items():
-        for c in comps:
-            if c.ref == ref:
-                for p in c.pads:
-                    if p.num == pnum:
-                        nets.setdefault(p.net, []).append(pt)
-                        break
+        c_p, pad_obj = pad_map[(ref, pnum)]
+        opts = {(0, pt[1], pt[2]), (1, pt[1], pt[2])} if pad_obj.kind == "thru_hole" else {pt}
+        nets.setdefault(pad_obj.net, []).append(opts)
 
     def net_sort_key(item):
-        n, pts = item
-        xs = [p[1] for p in pts]
-        ys = [p[2] for p in pts]
+        n, term_sets = item
+        xs = [next(iter(ts))[1] for ts in term_sets]
+        ys = [next(iter(ts))[2] for ts in term_sets]
         span = (max(xs) - min(xs)) + (max(ys) - min(ys))
         is_pwr = 1 if n in ("+3V3", "+5V", "VBUS_HOST") else 0
-        return (is_pwr, len(pts), span)
+        return (is_pwr, len(term_sets), span)
+
+    def cell_ok(s: Set[str], net: str) -> bool:
+        return not s or (len(s) == 1 and net in s)
 
     def can_step(li: int, x: int, y: int, net: str) -> bool:
-        if not (3 <= x < GW - 3 and 3 <= y < GH - 3):
-            return False
-        o = owner[li][y][x]
-        return o is None or o == net or o == f"__H_{net}__"
+        return (0 <= x < GW and 0 <= y < GH and valid_cell[y][x]
+                and cell_ok(pad_near[li][y][x], net)
+                and cell_ok(dyn_track_near[li][y][x], net))
 
     def can_via(x: int, y: int, net: str) -> bool:
-        for dy in (-1, 0, 1):
-            for dx in (-1, 0, 1):
-                if not (3 <= x + dx < GW - 3 and 3 <= y + dy < GH - 3):
-                    return False
-                for li in (0, 1):
-                    o = owner[li][y + dy][x + dx]
-                    if o is not None and o != net and o != f"__H_{net}__":
-                        return False
-        return True
+        return (0 <= x < GW and 0 <= y < GH and valid_cell[y][x]
+                and not drill_blocked[y][x]
+                and cell_ok(via_pad_near[0][y][x], net)
+                and cell_ok(via_pad_near[1][y][x], net)
+                and cell_ok(dyn_via_near[0][y][x], net)
+                and cell_ok(dyn_via_near[1][y][x], net))
 
-    def astar(starts: Set[Tuple[int, int, int]], goals: Set[Tuple[int, int, int]], net: str) -> Optional[List[Tuple[int, int, int]]]:
+    dirs = ((1, 0), (-1, 0), (0, 1), (0, -1))
+    turn_pen = 2.5
+    via_pen = 12.0
+
+    def astar(starts: Set[Tuple[int, int, int]], goals: Set[Tuple[int, int, int]],
+              net: str) -> Optional[List[Tuple[int, int, int]]]:
         pq = []
-        dist: Dict[Tuple[int, int, int], float] = {}
-        prev: Dict[Tuple[int, int, int], Optional[Tuple[int, int, int]]] = {}
+        dist: Dict[Tuple[int, int, int, int], float] = {}
+        prev: Dict[Tuple[int, int, int, int], Optional[Tuple[int, int, int, int]]] = {}
         goal_list = list(goals)
 
-        def h(l, x, y):
+        def h(x: int, y: int) -> float:
             return min(abs(x - gx) + abs(y - gy) for _, gx, gy in goal_list)
 
-        for s in starts:
-            dist[s] = 0.0
-            prev[s] = None
-            heapq.heappush(pq, (h(*s), 0.0, s))
+        for l, x, y in starts:
+            st = (l, x, y, 4)
+            dist[st] = 0.0
+            prev[st] = None
+            heapq.heappush(pq, (h(x, y), 0.0, st))
 
         while pq:
             _, d, cur = heapq.heappop(pq)
-            if cur in goals:
+            l, x, y, pdir = cur
+            if (l, x, y) in goals:
                 path = []
                 while cur is not None:
-                    path.append(cur)
+                    path.append((cur[0], cur[1], cur[2]))
                     cur = prev[cur]
                 return path[::-1]
             if d > dist.get(cur, 1e18):
                 continue
-            l, x, y = cur
-            # 4-connected moves (orthogonal, clean DRC)
-            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+
+            for d_idx, (dx, dy) in enumerate(dirs):
                 nx, ny = x + dx, y + dy
-                nxt = (l, nx, ny)
-                if nxt not in goals and not can_step(l, nx, ny, net):
+                if (l, nx, ny) not in goals and not can_step(l, nx, ny, net):
                     continue
-                # Slight preference: F.Cu horizontal, B.Cu vertical
-                step_cost = 1.0 if ((l == 0 and dy == 0) or (l == 1 and dx == 0)) else 1.15
-                nd = d + step_cost
+                base = 1.0 if l == 0 else 1.25
+                turn = turn_pen if (pdir != 4 and pdir != d_idx) else 0.0
+                nxt = (l, nx, ny, d_idx)
+                nd = d + base + turn
                 if nd < dist.get(nxt, 1e18):
                     dist[nxt] = nd
                     prev[nxt] = cur
-                    heapq.heappush(pq, (nd + h(l, nx, ny), nd, nxt))
-            # Via to other layer
+                    heapq.heappush(pq, (nd + h(nx, ny), nd, nxt))
+
             nl = 1 - l
-            nxt = (nl, x, y)
-            if nxt in goals or can_via(x, y, net):
-                nd = d + 6.0
+            if can_via(x, y, net):
+                nxt = (nl, x, y, 4)
+                nd = d + via_pen
                 if nd < dist.get(nxt, 1e18):
                     dist[nxt] = nd
                     prev[nxt] = cur
-                    heapq.heappush(pq, (nd + h(nl, x, y), nd, nxt))
+                    heapq.heappush(pq, (nd + h(x, y), nd, nxt))
         return None
 
-    for net, pts in sorted(nets.items(), key=net_sort_key):
-        # Deduplicate points
-        unique_pts = list(dict.fromkeys(pts))
-        if len(unique_pts) < 2:
+    unrouted = 0
+    for net, term_sets in sorted(nets.items(), key=net_sort_key):
+        # Deduplicate identical terminal sets
+        seen_ts: Set[Tuple[Tuple[int, int, int], ...]] = set()
+        uniq_terms: List[Set[Tuple[int, int, int]]] = []
+        for ts in term_sets:
+            key = tuple(sorted(ts))
+            if key not in seen_ts:
+                seen_ts.add(key)
+                uniq_terms.append(ts)
+        if len(uniq_terms) < 2:
             continue
-        w = TRACE_PWR if net in ("+3V3", "+5V", "VBUS_HOST") else (TRACE_USB if "DN" in net or "DP" in net else TRACE_SIG)
+        w = net_w(net)
 
-        connected: Set[Tuple[int, int, int]] = {unique_pts[0]}
-        remaining = set(unique_pts[1:])
+        connected: Set[Tuple[int, int, int]] = set(uniq_terms[0])
+        remaining_groups = uniq_terms[1:]
 
-        while remaining:
-            path = astar(connected, remaining, net)
+        while remaining_groups:
+            goals = set().union(*remaining_groups)
+            path = astar(connected, goals, net)
             if path is None:
-                print(f"[ROUTER WARN] Could not route net {net} ({len(remaining)} terminals left)")
+                print(f"[ROUTER WARN] Could not route net {net} ({len(remaining_groups)} terminals left)")
+                unrouted += len(remaining_groups)
                 break
-            # Add path segments (merge collinear)
-            for idx in range(len(path)):
-                l, x, y = path[idx]
-                owner[l][y][x] = net
-                for dy in (-1, 0, 1):
-                    for dx in (-1, 0, 1):
-                        if 0 <= x + dx < GW and 0 <= y + dy < GH and owner[l][y + dy][x + dx] is None:
-                            owner[l][y + dy][x + dx] = f"__H_{net}__"
+            new_tracks_start = len(tracks)
+            new_vias_start = len(vias)
+            for idx, (l, x, y) in enumerate(path):
                 connected.add((l, x, y))
                 if idx > 0:
                     pl, px, py = path[idx - 1]
                     if pl != l:
                         vias.append(Via(round(x * GRID, 3), round(y * GRID, 3), net))
-                        for dy in (-1, 0, 1):
-                            for dx in (-1, 0, 1):
-                                if owner[0][y + dy][x + dx] is None:
-                                    owner[0][y + dy][x + dx] = net
-                                if owner[1][y + dy][x + dx] is None:
-                                    owner[1][y + dy][x + dx] = net
                     else:
                         layer_name = "F.Cu" if l == 0 else "B.Cu"
-                        if tracks and tracks[-1].net == net and tracks[-1].layer == layer_name:
+                        if tracks and tracks[-1].net == net and tracks[-1].layer == layer_name and idx > 1:
                             lt = tracks[-1]
                             if (abs(lt.x2 - px * GRID) < 1e-4 and abs(lt.y2 - py * GRID) < 1e-4 and
-                                ((abs(lt.x1 - lt.x2) < 1e-4 and abs(px - x) == 0) or
-                                 (abs(lt.y1 - lt.y2) < 1e-4 and abs(py - y) == 0))):
+                                ((abs(lt.x1 - lt.x2) < 1e-4 and px == x) or
+                                 (abs(lt.y1 - lt.y2) < 1e-4 and py == y))):
                                 lt.x2 = round(x * GRID, 3)
                                 lt.y2 = round(y * GRID, 3)
                                 continue
                         add_seg(px * GRID, py * GRID, x * GRID, y * GRID, w, layer_name, net)
-            remaining.discard(path[-1])
+            for t in tracks[new_tracks_start:]:
+                stamp_track(t)
+            for v in vias[new_vias_start:]:
+                stamp_via(v)
+            hit = path[-1]
+            remaining_groups = [ts for ts in remaining_groups if hit not in ts]
 
-    return tracks, vias
+    return tracks, vias, unrouted
 
 
 # ---------------------------------------------------------------------------
 # Gerber, Excellon, KiCad, BOM, CPL, STL Stencil, SVG Export
 # ---------------------------------------------------------------------------
 
-def board_outline_pts() -> List[Tuple[float, float]]:
+def board_outline_pts(inset: float = 0.0) -> List[Tuple[float, float]]:
     pts = []
-    r = CORNER_R
+    r = max(0.2, CORNER_R - inset)
     corners = [
-        (BOARD_W - r, BOARD_H - r, 0, 90),
-        (r, BOARD_H - r, 90, 180),
-        (r, r, 180, 270),
-        (BOARD_W - r, r, 270, 360),
+        (BOARD_W - CORNER_R, BOARD_H - CORNER_R, 0, 90),
+        (CORNER_R, BOARD_H - CORNER_R, 90, 180),
+        (CORNER_R, CORNER_R, 180, 270),
+        (BOARD_W - CORNER_R, CORNER_R, 270, 360),
     ]
     for cx, cy, a0, a1 in corners:
         for step in range(9):
@@ -682,6 +929,24 @@ def board_outline_pts() -> List[Tuple[float, float]]:
 
 def gbr_coord(v_mm: float) -> int:
     return int(round(v_mm * 1_000_000))
+
+
+def _pad_ap_code(get_ap, shape: str, w: float, h: float) -> int:
+    if shape == "circle":
+        return get_ap("C", w)
+    if shape == "oval":
+        return get_ap("O", w, h)
+    return get_ap("R", w, h)
+
+
+def _write_gerber_apertures(f, apertures: Dict[Tuple, int]):
+    for key, code in apertures.items():
+        if key[0] == "C":
+            f.write(f"%ADD{code}C,{key[1]:.4f}*%\n")
+        elif key[0] == "O":
+            f.write(f"%ADD{code}O,{key[1]:.4f}X{key[2]:.4f}*%\n")
+        else:
+            f.write(f"%ADD{code}R,{key[1]:.4f}X{key[2]:.4f}*%\n")
 
 
 def write_gerber_copper(path: str, comps: List[Component], tracks: List[Track], vias: List[Via], layer: str):
@@ -698,21 +963,19 @@ def write_gerber_copper(path: str, comps: List[Component], tracks: List[Track], 
 
     cmds: List[str] = []
     if layer == "B.Cu":
-        clr = 0.25
+        clr = 0.20
+        pour_pts = board_outline_pts(inset=0.45)
         cmds.append("G36*")
-        m = 0.4
-        cmds.append(f"X{gbr_coord(m)}Y{gbr_coord(m)}D02*")
-        cmds.append(f"X{gbr_coord(BOARD_W-m)}Y{gbr_coord(m)}D01*")
-        cmds.append(f"X{gbr_coord(BOARD_W-m)}Y{gbr_coord(BOARD_H-m)}D01*")
-        cmds.append(f"X{gbr_coord(m)}Y{gbr_coord(BOARD_H-m)}D01*")
-        cmds.append(f"X{gbr_coord(m)}Y{gbr_coord(m)}D01*")
+        cmds.append(f"X{gbr_coord(pour_pts[0][0])}Y{gbr_coord(BOARD_H - pour_pts[0][1])}D02*")
+        for px, py in pour_pts[1:]:
+            cmds.append(f"X{gbr_coord(px)}Y{gbr_coord(BOARD_H - py)}D01*")
         cmds.append("G37*")
         cmds.append("%LPC*%")
         for c in comps:
             for p in c.pads:
                 if "B.Cu" in p.layers and p.net != "GND":
                     wx, wy, ww, wh = c.world_pad(p)
-                    d = get_ap("C", ww + 2 * clr) if p.shape == "circle" else get_ap("R", ww + 2 * clr, wh + 2 * clr)
+                    d = _pad_ap_code(get_ap, p.shape, ww + 2 * clr, wh + 2 * clr)
                     cmds.append(f"D{d}*")
                     cmds.append(f"X{gbr_coord(wx)}Y{gbr_coord(BOARD_H - wy)}D03*")
         dv = get_ap("C", VIA_OD + 2 * clr)
@@ -733,7 +996,7 @@ def write_gerber_copper(path: str, comps: List[Component], tracks: List[Track], 
             if layer not in p.layers:
                 continue
             wx, wy, ww, wh = c.world_pad(p)
-            d = get_ap("C", ww) if p.shape == "circle" else get_ap("R", ww, wh)
+            d = _pad_ap_code(get_ap, p.shape, ww, wh)
             cmds.append(f"D{d}*")
             cmds.append(f"X{gbr_coord(wx)}Y{gbr_coord(BOARD_H - wy)}D03*")
 
@@ -752,11 +1015,7 @@ def write_gerber_copper(path: str, comps: List[Component], tracks: List[Track], 
 
     with open(path, "w") as f:
         f.write("G04 GSlicer USB-Host Bridge Gerber*\n%FSLAX46Y46*%\n%MOMM*%\n%LPD*%\n")
-        for key, code in apertures.items():
-            if key[0] == "C":
-                f.write(f"%ADD{code}C,{key[1]:.4f}*%\n")
-            else:
-                f.write(f"%ADD{code}R,{key[1]:.4f}X{key[2]:.4f}*%\n")
+        _write_gerber_apertures(f, apertures)
         for cmd in cmds:
             f.write(cmd + "\n")
         f.write("M02*\n")
@@ -782,45 +1041,13 @@ def write_gerber_mask_or_paste(path: str, comps: List[Component], layer: str, ex
             wx, wy, ww, wh = c.world_pad(p)
             adj = -2 * p.paste_shrink if layer == "F.Paste" else 2 * expand
             w, h = max(0.1, ww + adj), max(0.1, wh + adj)
-            d = get_ap("C", w) if p.shape == "circle" else get_ap("R", w, h)
+            d = _pad_ap_code(get_ap, p.shape, w, h)
             cmds.append(f"D{d}*")
             cmds.append(f"X{gbr_coord(wx)}Y{gbr_coord(BOARD_H - wy)}D03*")
 
     with open(path, "w") as f:
         f.write("G04 GSlicer USB-Host Bridge Gerber*\n%FSLAX46Y46*%\n%MOMM*%\n%LPD*%\n")
-        for key, code in apertures.items():
-            if key[0] == "C":
-                f.write(f"%ADD{code}C,{key[1]:.4f}*%\n")
-            else:
-                f.write(f"%ADD{code}R,{key[1]:.4f}X{key[2]:.4f}*%\n")
-        if layer == "B.Cu":
-            # Solid GND pour inset 0.4 mm from board edges, cleared around non-GND features
-            f.write("G36*\n")
-            m = 0.4
-            f.write(f"X{gbr_coord(m)}Y{gbr_coord(m)}D02*\n")
-            f.write(f"X{gbr_coord(BOARD_W-m)}Y{gbr_coord(m)}D01*\n")
-            f.write(f"X{gbr_coord(BOARD_W-m)}Y{gbr_coord(BOARD_H-m)}D01*\n")
-            f.write(f"X{gbr_coord(m)}Y{gbr_coord(BOARD_H-m)}D01*\n")
-            f.write(f"X{gbr_coord(m)}Y{gbr_coord(m)}D01*\nG37*\n")
-            f.write("%LPC*%\n")
-            clr = 0.25
-            for c in comps:
-                for p in c.pads:
-                    if "B.Cu" in p.layers and p.net != "GND":
-                        wx, wy, ww, wh = c.world_pad(p)
-                        f.write(f"%ADD900C,{ww+2*clr:.4f}*%\nD900*\n" if p.shape == "circle"
-                                else f"%ADD901R,{ww+2*clr:.4f}X{wh+2*clr:.4f}*%\nD901*\n")
-                        f.write(f"X{gbr_coord(wx)}Y{gbr_coord(BOARD_H-wy)}D03*\n")
-            f.write(f"%ADD902C,{VIA_OD+2*clr:.4f}*%\nD902*\n")
-            for v in vias:
-                if v.net != "GND":
-                    f.write(f"X{gbr_coord(v.x)}Y{gbr_coord(BOARD_H-v.y)}D03*\n")
-            for t in tracks:
-                if t.layer == "B.Cu" and t.net != "GND":
-                    f.write(f"%ADD903C,{t.w+2*clr:.4f}*%\nD903*\n")
-                    f.write(f"X{gbr_coord(t.x1)}Y{gbr_coord(BOARD_H-t.y1)}D02*\n")
-                    f.write(f"X{gbr_coord(t.x2)}Y{gbr_coord(BOARD_H-t.y2)}D01*\n")
-            f.write("%LPD*%\n")
+        _write_gerber_apertures(f, apertures)
         for cmd in cmds:
             f.write(cmd + "\n")
         f.write("M02*\n")
@@ -973,11 +1200,12 @@ def write_kicad_pcb(path: str, comps: List[Component], tracks: List[Track], vias
             f.write(f'  (footprint "{c.footprint}" (layer "F.Cu") (at {c.x:.3f} {c.y:.3f} {c.rot:.1f})\n')
             f.write(f'    (property "Reference" "{c.ref}" (at 0 -2) (layer "F.SilkS") (uuid "{uid()}"))\n')
             f.write(f'    (property "Value" "{c.value}" (at 0 2) (layer "F.Fab") (uuid "{uid()}"))\n')
+            rot_str = f" {c.rot:.1f}" if c.rot else ""
             for p in c.pads:
                 nid = net_ids.get(p.net, 0)
                 layers_str = " ".join(f'"{l}"' for l in p.layers)
                 drill_str = f' (drill {p.drill:.3f})' if p.drill > 0 else ""
-                f.write(f'    (pad "{p.num}" {p.kind} {p.shape} (at {p.x:.3f} {p.y:.3f}) '
+                f.write(f'    (pad "{p.num}" {p.kind} {p.shape} (at {p.x:.3f} {p.y:.3f}{rot_str}) '
                         f'(size {p.w:.3f} {p.h:.3f}){drill_str} (layers {layers_str}) '
                         f'(net {nid} "{p.net}") (uuid "{uid()}"))\n')
             f.write('  )\n')
@@ -989,10 +1217,11 @@ def write_kicad_pcb(path: str, comps: List[Component], tracks: List[Track], vias
                     f'(layers "F.Cu" "B.Cu") (net {net_ids[v.net]}) (uuid "{uid()}"))\n')
         # B.Cu GND zone
         pts = board_outline_pts()
+        pour_pts = board_outline_pts(inset=0.45)
         f.write(f'  (zone (net {net_ids["GND"]}) (net_name "GND") (layer "B.Cu") (uuid "{uid()}")\n')
-        f.write('    (connect_pads (clearance 0.25))\n    (min_thickness 0.2)\n'
+        f.write('    (connect_pads (clearance 0.20))\n    (min_thickness 0.18)\n'
                 '    (fill yes (thermal_gap 0.3) (thermal_bridge_width 0.4))\n    (polygon (pts\n')
-        for x, y in pts[:-1]:
+        for x, y in pour_pts[:-1]:
             f.write(f'      (xy {x:.3f} {y:.3f})\n')
         f.write('    ))\n  )\n')
         for (x1, y1), (x2, y2) in zip(pts, pts[1:]):
@@ -1046,19 +1275,23 @@ def write_bom_cpl(comps: List[Component]):
 
 
 def write_svg_preview(path: str, comps: List[Component], tracks: List[Track], vias: List[Via], mode: str):
-    scale = 12.0
+    scale = 14.0
     w_px, h_px = int((BOARD_W + 10) * scale), int((BOARD_H + 10) * scale)
     ox, oy = 5.0, 5.0
     lines = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{w_px}" height="{h_px}" viewBox="0 0 {BOARD_W+10} {BOARD_H+10}">']
-    bg = "#0d1b12" if mode != "stencil" else "#ffffff"
+    bg = "#120c1a" if mode != "stencil" else "#ffffff"
     lines.append(f'<rect x="0" y="0" width="{BOARD_W+10}" height="{BOARD_H+10}" fill="{bg}"/>')
     pts = " ".join(f"{ox+x:.2f},{oy+y:.2f}" for x, y in board_outline_pts())
-    board_fill = "#133a22" if mode != "stencil" else "#b0b8c0"
-    lines.append(f'<polygon points="{pts}" fill="{board_fill}" stroke="#e5c158" stroke-width="0.25"/>')
+    board_fill = "#3b1c5a" if mode != "stencil" else "#b0b8c0"
+    stroke_col = "#d4af37" if mode != "stencil" else "#404850"
+    lines.append(f'<polygon points="{pts}" fill="{board_fill}" stroke="{stroke_col}" stroke-width="0.25"/>')
 
     if mode in ("top", "bottom"):
         target_layer = "F.Cu" if mode == "top" else "B.Cu"
-        color = "#d4af37" if mode == "top" else "#4aa3df"
+        color = "#d4af37" if mode == "top" else "#7ec8f2"
+        if mode == "bottom":
+            pour_pts = " ".join(f"{ox+x:.2f},{oy+y:.2f}" for x, y in board_outline_pts(inset=0.45))
+            lines.append(f'<polygon points="{pour_pts}" fill="#2a4d69" opacity="0.55"/>')
         for t in tracks:
             if t.layer == target_layer:
                 lines.append(f'<line x1="{ox+t.x1:.2f}" y1="{oy+t.y1:.2f}" x2="{ox+t.x2:.2f}" y2="{oy+t.y2:.2f}" '
@@ -1070,6 +1303,9 @@ def write_svg_preview(path: str, comps: List[Component], tracks: List[Track], vi
                 wx, wy, ww, wh = c.world_pad(p)
                 if p.shape == "circle":
                     lines.append(f'<circle cx="{ox+wx:.2f}" cy="{oy+wy:.2f}" r="{ww/2:.2f}" fill="{color}"/>')
+                elif p.shape == "oval":
+                    rx = min(ww, wh) / 2.0
+                    lines.append(f'<rect x="{ox+wx-ww/2:.2f}" y="{oy+wy-wh/2:.2f}" width="{ww:.2f}" height="{wh:.2f}" rx="{rx:.2f}" ry="{rx:.2f}" fill="{color}"/>')
                 else:
                     lines.append(f'<rect x="{ox+wx-ww/2:.2f}" y="{oy+wy-wh/2:.2f}" width="{ww:.2f}" height="{wh:.2f}" fill="{color}"/>')
                 if p.drill > 0:
@@ -1081,9 +1317,10 @@ def write_svg_preview(path: str, comps: List[Component], tracks: List[Track], vi
             for c in comps:
                 if c.body_w > 0:
                     bw, bh = (c.body_h, c.body_w) if int(round(c.rot)) % 180 == 90 else (c.body_w, c.body_h)
+                    fs = 1.5 if min(bw, bh) >= 2.5 else 1.05
                     lines.append(f'<rect x="{ox+c.x-bw/2:.2f}" y="{oy+c.y-bh/2:.2f}" width="{bw:.2f}" height="{bh:.2f}" '
-                                 f'fill="none" stroke="#ffffff" stroke-width="0.12" opacity="0.65"/>')
-                    lines.append(f'<text x="{ox+c.x:.2f}" y="{oy+c.y:.2f}" fill="#ffffff" font-size="1.4" '
+                                 f'fill="none" stroke="#ffffff" stroke-width="0.12" opacity="0.72"/>')
+                    lines.append(f'<text x="{ox+c.x:.2f}" y="{oy+c.y:.2f}" fill="#ffffff" font-size="{fs:.2f}" '
                                  f'text-anchor="middle" dominant-baseline="middle" font-family="monospace">{c.ref}</text>')
     elif mode == "stencil":
         for c in comps:
@@ -1100,7 +1337,30 @@ def write_svg_preview(path: str, comps: List[Component], tracks: List[Track], vi
         f.write("\n".join(lines))
 
 
-def run_drc_and_connectivity(comps: List[Component], tracks: List[Track], vias: List[Via]) -> Tuple[int, int, int]:
+# ---------------------------------------------------------------------------
+# Full Connectivity + True-Geometric OSH Park DRC
+# ---------------------------------------------------------------------------
+
+def _pad_edge_clr(wx: float, wy: float, ww: float, wh: float, shape: str) -> float:
+    if shape == "circle":
+        return pt_edge_clearance(wx, wy) - ww / 2.0
+    if shape == "oval":
+        r = min(ww, wh) / 2.0
+        if ww >= wh:
+            h = (ww - wh) / 2.0
+            return min(pt_edge_clearance(wx - h, wy), pt_edge_clearance(wx + h, wy)) - r
+        h = (wh - ww) / 2.0
+        return min(pt_edge_clearance(wx, wy - h), pt_edge_clearance(wx, wy + h)) - r
+    return min(
+        pt_edge_clearance(wx - ww / 2.0, wy - wh / 2.0),
+        pt_edge_clearance(wx + ww / 2.0, wy - wh / 2.0),
+        pt_edge_clearance(wx - ww / 2.0, wy + wh / 2.0),
+        pt_edge_clearance(wx + ww / 2.0, wy + wh / 2.0),
+    )
+
+
+def run_drc_and_connectivity(comps: List[Component], tracks: List[Track],
+                             vias: List[Via]) -> Tuple[int, Dict[str, int]]:
     parent: Dict[Tuple[str, float, float], Tuple[str, float, float]] = {}
 
     def find(a):
@@ -1115,47 +1375,68 @@ def run_drc_and_connectivity(comps: List[Component], tracks: List[Track], vias: 
             parent[ra] = rb
 
     net_nodes: Dict[str, List[Tuple[str, float, float]]] = {}
+    gnd_fcu_pads: List[Tuple[str, str, float, float, float, float, str]] = []
+    gnd_plane_nodes: List[Tuple[str, float, float]] = []
+
     for c in comps:
         for p in c.pads:
-            if not p.net or p.net == "GND":
+            if not p.net:
                 continue
-            wx, wy, _, _ = c.world_pad(p)
+            wx, wy, ww, wh = c.world_pad(p)
             layers = [l for l in p.layers if l in ("F.Cu", "B.Cu")]
+            if p.net == "GND":
+                if "B.Cu" in layers:
+                    node = ("F.Cu", round(wx, 3), round(wy, 3))
+                    parent.setdefault(node, node)
+                    gnd_plane_nodes.append(node)
+                elif "F.Cu" in layers:
+                    node = ("F.Cu", round(wx, 3), round(wy, 3))
+                    parent.setdefault(node, node)
+                    gnd_fcu_pads.append((c.ref, p.num, wx, wy, ww, wh, p.shape))
+                continue
             for l in layers:
-                node = (l, round(wx, 2), round(wy, 2))
+                node = (l, round(wx, 3), round(wy, 3))
                 parent.setdefault(node, node)
                 net_nodes.setdefault(p.net, []).append(node)
             if len(layers) == 2:
-                union(("F.Cu", round(wx, 2), round(wy, 2)), ("B.Cu", round(wx, 2), round(wy, 2)))
+                union(("F.Cu", round(wx, 3), round(wy, 3)), ("B.Cu", round(wx, 3), round(wy, 3)))
 
     for v in vias:
+        n1, n2 = ("F.Cu", round(v.x, 3), round(v.y, 3)), ("B.Cu", round(v.x, 3), round(v.y, 3))
+        parent.setdefault(n1, n1)
+        parent.setdefault(n2, n2)
+        union(n1, n2)
         if v.net == "GND":
-            continue
-        n1, n2 = ("F.Cu", round(v.x, 2), round(v.y, 2)), ("B.Cu", round(v.x, 2), round(v.y, 2))
-        parent.setdefault(n1, n1); parent.setdefault(n2, n2); union(n1, n2)
+            gnd_plane_nodes.append(n1)
 
     for t in tracks:
-        if t.net == "GND":
-            continue
-        n1, n2 = (t.layer, round(t.x1, 2), round(t.y1, 2)), (t.layer, round(t.x2, 2), round(t.y2, 2))
-        parent.setdefault(n1, n1); parent.setdefault(n2, n2); union(n1, n2)
+        n1, n2 = (t.layer, round(t.x1, 3), round(t.y1, 3)), (t.layer, round(t.x2, 3), round(t.y2, 3))
+        parent.setdefault(n1, n1)
+        parent.setdefault(n2, n2)
+        union(n1, n2)
 
     all_nodes = list(parent.keys())
     for t in tracks:
-        if t.net == "GND":
-            continue
-        n1 = (t.layer, round(t.x1, 2), round(t.y1, 2))
-        dx, dy = t.x2 - t.x1, t.y2 - t.y1
-        l2 = dx * dx + dy * dy
-        if l2 > 1e-9:
-            for node in all_nodes:
-                if node[0] != t.layer:
+        n1 = (t.layer, round(t.x1, 3), round(t.y1, 3))
+        for node in all_nodes:
+            if node[0] == t.layer and dist_pt_seg(node[1], node[2], t.x1, t.y1, t.x2, t.y2) <= t.w / 2.0 + 0.08:
+                union(n1, node)
+
+    # Connect track/via/pad nodes whose copper shapes touch on the same layer
+    for c in comps:
+        for p in c.pads:
+            if not p.net:
+                continue
+            wx, wy, ww, wh = c.world_pad(p)
+            for l in p.layers:
+                if l not in ("F.Cu", "B.Cu"):
                     continue
-                proj = ((node[1] - t.x1) * dx + (node[2] - t.y1) * dy) / l2
-                if -0.01 <= proj <= 1.01:
-                    px, py = t.x1 + proj * dx, t.y1 + proj * dy
-                    if math.hypot(node[1] - px, node[2] - py) <= 0.08:
-                        union(n1, node)
+                pnode = (l, round(wx, 3), round(wy, 3))
+                if pnode not in parent:
+                    continue
+                for node in all_nodes:
+                    if node[0] == l and dist_pt_pad(node[1], node[2], wx, wy, ww, wh, p.shape) <= 0.08:
+                        union(pnode, node)
 
     all_nodes = list(parent.keys())
     for i, a in enumerate(all_nodes):
@@ -1170,41 +1451,132 @@ def run_drc_and_connectivity(comps: List[Component], tracks: List[Track], vias: 
             print(f"[CONN WARN] Net '{net}' has {len(roots)} disconnected islands: {roots}")
             unconnected += 1
 
-    # Pad-to-pad DRC
-    drc_errs = 0
-    boxes = [(c.ref, p.num, p.net, *c.world_pad(p)) for c in comps for p in c.pads]
-    for i, a in enumerate(boxes):
-        for b in boxes[i + 1:]:
-            if a[0] == b[0] or (a[2] and a[2] == b[2]):
+    gnd_roots = {find(n) for n in gnd_plane_nodes}
+    for ref, pnum, wx, wy, _, _, _ in gnd_fcu_pads:
+        r = find(("F.Cu", round(wx, 3), round(wy, 3)))
+        if r not in gnd_roots:
+            print(f"[CONN WARN] GND SMD pad {ref}.{pnum} ({wx:.2f}, {wy:.2f}) does not reach a B.Cu GND via/THT")
+            unconnected += 1
+
+    # Full 7-category + drill-to-drill geometric OSH Park DRC
+    errs: Dict[str, int] = {
+        "edge": 0, "pad": 0, "t2t": 0, "t2p": 0, "v2p": 0, "v2t": 0, "v2v": 0, "drill": 0
+    }
+
+    pads_by_layer: Dict[str, List[Tuple[str, str, str, float, float, float, float, str]]] = {"F.Cu": [], "B.Cu": []}
+    for c in comps:
+        for p in c.pads:
+            wx, wy, ww, wh = c.world_pad(p)
+            ec = _pad_edge_clr(wx, wy, ww, wh, p.shape)
+            if ec < MIN_EDGE - 1e-6:
+                print(f"[EDGE DRC] Pad {c.ref}.{p.num} edge_clr={ec:.3f}mm < {MIN_EDGE:.3f}mm")
+                errs["edge"] += 1
+            for l in p.layers:
+                if l in pads_by_layer:
+                    pads_by_layer[l].append((c.ref, p.num, p.net, wx, wy, ww, wh, p.shape))
+
+    for v in vias:
+        ec = pt_edge_clearance(v.x, v.y) - v.od / 2.0
+        if ec < MIN_EDGE - 1e-6:
+            print(f"[EDGE DRC] Via ({v.x:.2f},{v.y:.2f}) {v.net} edge_clr={ec:.3f}mm < {MIN_EDGE:.3f}mm")
+            errs["edge"] += 1
+
+    for t in tracks:
+        ec = min(pt_edge_clearance(t.x1, t.y1), pt_edge_clearance(t.x2, t.y2)) - t.w / 2.0
+        if ec < MIN_EDGE - 1e-6:
+            print(f"[EDGE DRC] Track {t.layer} {t.net} ({t.x1:.2f},{t.y1:.2f})->({t.x2:.2f},{t.y2:.2f}) edge_clr={ec:.3f}mm")
+            errs["edge"] += 1
+
+    for layer, plist in pads_by_layer.items():
+        for i, a in enumerate(plist):
+            for b in plist[i + 1:]:
+                if a[0] == b[0] or (a[2] and a[2] == b[2]):
+                    continue
+                gap = dist_pad_pad(a[3:], b[3:])
+                if gap < MIN_CLR - 1e-6:
+                    print(f"[PAD DRC] {layer} {a[0]}.{a[1]}({a[2]}) <-> {b[0]}.{b[1]}({b[2]}): gap={gap:.3f}mm")
+                    errs["pad"] += 1
+
+    tracks_by_layer = {"F.Cu": [t for t in tracks if t.layer == "F.Cu"],
+                       "B.Cu": [t for t in tracks if t.layer == "B.Cu"]}
+    for layer, tlist in tracks_by_layer.items():
+        for i, a in enumerate(tlist):
+            for b in tlist[i + 1:]:
+                if a.net == b.net:
+                    continue
+                gap = dist_seg_seg(a.x1, a.y1, a.x2, a.y2, b.x1, b.y1, b.x2, b.y2) - (a.w + b.w) / 2.0
+                if gap < MIN_CLR - 1e-6:
+                    print(f"[T2T DRC] {layer} {a.net} <-> {b.net}: gap={gap:.3f}mm")
+                    errs["t2t"] += 1
+
+    for t in tracks:
+        for ref, pnum, pnet, wx, wy, ww, wh, sh in pads_by_layer[t.layer]:
+            if pnet == t.net:
                 continue
-            dx = abs(a[3] - b[3]) - (a[5] + b[5]) / 2.0
-            dy = abs(a[4] - b[4]) - (a[6] + b[6]) / 2.0
-            if max(dx, dy) < 0.15:
-                print(f"[PAD DRC] {a[0]}.{a[1]} ({a[2]}) <-> {b[0]}.{b[1]} ({b[2]}): gap={max(dx,dy):.3f}mm")
-                drc_errs += 1
+            gap = dist_seg_pad(t.x1, t.y1, t.x2, t.y2, wx, wy, ww, wh, sh) - t.w / 2.0
+            if gap < MIN_CLR - 1e-6:
+                print(f"[T2P DRC] {t.layer} track {t.net} <-> {ref}.{pnum}({pnet}): gap={gap:.3f}mm")
+                errs["t2p"] += 1
 
-    # Track-to-track crossing DRC
-    def ccw(ax, ay, bx, by, cx, cy):
-        return (cy - ay) * (bx - ax) > (by - ay) * (cx - ax)
+    for v in vias:
+        for layer in ("F.Cu", "B.Cu"):
+            for ref, pnum, pnet, wx, wy, ww, wh, sh in pads_by_layer[layer]:
+                if pnet == v.net:
+                    continue
+                gap = dist_pt_pad(v.x, v.y, wx, wy, ww, wh, sh) - v.od / 2.0
+                if gap < MIN_CLR - 1e-6:
+                    print(f"[V2P DRC] {layer} via {v.net}({v.x:.2f},{v.y:.2f}) <-> {ref}.{pnum}({pnet}): gap={gap:.3f}mm")
+                    errs["v2p"] += 1
+            for t in tracks_by_layer[layer]:
+                if t.net == v.net:
+                    continue
+                gap = dist_pt_seg(v.x, v.y, t.x1, t.y1, t.x2, t.y2) - (v.od + t.w) / 2.0
+                if gap < MIN_CLR - 1e-6:
+                    print(f"[V2T DRC] {layer} via {v.net}({v.x:.2f},{v.y:.2f}) <-> track {t.net}: gap={gap:.3f}mm")
+                    errs["v2t"] += 1
 
-    t2t = 0
-    for i, a in enumerate(tracks):
-        for b in tracks[i + 1:]:
-            if a.layer == b.layer and a.net != b.net:
-                if (ccw(a.x1, a.y1, b.x1, b.y1, b.x2, b.y2) != ccw(a.x2, a.y2, b.x1, b.y1, b.x2, b.y2) and
-                        ccw(a.x1, a.y1, a.x2, a.y2, b.x1, b.y1) != ccw(a.x1, a.y1, a.x2, a.y2, b.x2, b.y2)):
-                    print(f"[T2T CROSS] {a.layer}: {a.net} X {b.net}")
-                    t2t += 1
+    for i, a in enumerate(vias):
+        for b in vias[i + 1:]:
+            if a.net == b.net:
+                continue
+            gap = math.hypot(a.x - b.x, a.y - b.y) - (a.od + b.od) / 2.0
+            if gap < MIN_CLR - 1e-6:
+                print(f"[V2V DRC] via {a.net}({a.x:.2f},{a.y:.2f}) <-> {b.net}({b.x:.2f},{b.y:.2f}): gap={gap:.3f}mm")
+                errs["v2v"] += 1
 
-    return unconnected, drc_errs, t2t
+    # Drill-to-drill wall clearance across all drilled holes (vias + THT pads)
+    drills: List[Tuple[str, float, float, float]] = [(f"via:{v.net}", v.x, v.y, v.drill) for v in vias]
+    for c in comps:
+        for p in c.pads:
+            if p.kind == "thru_hole" and p.drill > 0:
+                wx, wy, _, _ = c.world_pad(p)
+                drills.append((f"{c.ref}.{p.num}", wx, wy, p.drill))
+    for i, a in enumerate(drills):
+        for b in drills[i + 1:]:
+            d_wall = math.hypot(a[1] - b[1], a[2] - b[2]) - (a[3] + b[3]) / 2.0
+            if d_wall < MIN_DRILL_CLR - 1e-6:
+                print(f"[DRILL DRC] {a[0]}({a[1]:.2f},{a[2]:.2f}) <-> {b[0]}({b[1]:.2f},{b[2]:.2f}): wall={d_wall:.3f}mm")
+                errs["drill"] += 1
+
+    return unconnected, errs
 
 
 def main():
     comps = build_design()
-    tracks, vias = route_board(comps)
-    unconnected, drc_errs, t2t = run_drc_and_connectivity(comps, tracks, vias)
-    print(f"Components: {len(comps)}, Tracks: {len(tracks)}, Vias: {len(vias)}")
-    print(f"Connectivity issues: {unconnected}, Pad DRC errors: {drc_errs}, Track crossings: {t2t}")
+    tracks, vias, unrouted = route_board(comps)
+    unconnected, errs = run_drc_and_connectivity(comps, tracks, vias)
+    f_tracks = sum(1 for t in tracks if t.layer == "F.Cu")
+    b_tracks = sum(1 for t in tracks if t.layer == "B.Cu")
+    sig_vias = sum(1 for v in vias if v.net != "GND")
+    gnd_vias = sum(1 for v in vias if v.net == "GND")
+
+    print(f"Board: {BOARD_W:.1f}x{BOARD_H:.1f}mm ({BOARD_W * BOARD_H:.0f}mm^2), Components: {len(comps)}")
+    print(f"Tracks: {len(tracks)} (F.Cu: {f_tracks}, B.Cu: {b_tracks}), Vias: {len(vias)} (sig: {sig_vias}, gnd: {gnd_vias})")
+    print(f"Unrouted: {unrouted}, Connectivity issues: {unconnected}, DRC: {errs}")
+
+    if unrouted > 0 or unconnected > 0 or any(v > 0 for v in errs.values()):
+        print("FAILED: DRC or connectivity errors detected; refusing to emit fabrication outputs.", file=sys.stderr)
+        sys.exit(1)
 
     write_kicad_sch(os.path.join(BASE_DIR, "gslicer_usb_bridge.kicad_sch"), comps)
     write_kicad_pcb(os.path.join(BASE_DIR, "gslicer_usb_bridge.kicad_pcb"), comps, tracks, vias)
