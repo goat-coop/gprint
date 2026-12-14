@@ -38,7 +38,7 @@ use embassy_sync::channel::Channel;
 use embassy_sync::pubsub::{PubSubBehavior, PubSubChannel, WaitResult};
 use embassy_time::{with_timeout, Duration, Instant, Timer};
 use embedded_io_async::{Read as AsyncRead, Write as AsyncWrite};
-use embedded_tls::{Aes128GcmSha256, NoVerify, SplitConnectionState, TlsConfig, TlsConnection, TlsContext};
+use embedded_tls::{Aes128GcmSha256, TlsConfig, TlsConnection, TlsContext, UnsecureProvider};
 use esp_backtrace as _;
 use esp_hal::delay::Delay;
 use esp_hal::gpio::{Level, Output, OutputConfig};
@@ -795,7 +795,15 @@ async fn http_worker(
                     socket.set_keep_alive(Some(Duration::from_secs(20)));
                     {
                         let (rx, tx) = socket.split();
-                        run_ws_session(rx, tx, leftover, sta_stack, ap_stack, false).await;
+                        run_ws_session(
+                            TcpRead07(rx),
+                            TcpWrite07(tx),
+                            leftover,
+                            sta_stack,
+                            ap_stack,
+                            false,
+                        )
+                        .await;
                     }
                     socket.close();
                     let _ = socket.flush().await;
@@ -870,6 +878,34 @@ fn fill_random_bytes(rng: &Rng, dest: &mut [u8]) {
     }
 }
 
+struct TcpRead07<'a>(embassy_net::tcp::TcpReader<'a>);
+
+impl embedded_io::ErrorType for TcpRead07<'_> {
+    type Error = embedded_io::ErrorKind;
+}
+
+impl AsyncRead for TcpRead07<'_> {
+    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
+        self.0.read(buf).await.map_err(|_| embedded_io::ErrorKind::Other)
+    }
+}
+
+struct TcpWrite07<'a>(embassy_net::tcp::TcpWriter<'a>);
+
+impl embedded_io::ErrorType for TcpWrite07<'_> {
+    type Error = embedded_io::ErrorKind;
+}
+
+impl AsyncWrite for TcpWrite07<'_> {
+    async fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
+        self.0.write(buf).await.map_err(|_| embedded_io::ErrorKind::Other)
+    }
+
+    async fn flush(&mut self) -> Result<(), Self::Error> {
+        self.0.flush().await.map_err(|_| embedded_io::ErrorKind::Other)
+    }
+}
+
 #[derive(Clone, Copy)]
 struct SharedTcp<'r, 's> {
     reader: &'r RefCell<embassy_net::tcp::TcpReader<'s>>,
@@ -877,22 +913,22 @@ struct SharedTcp<'r, 's> {
 }
 
 impl embedded_io::ErrorType for SharedTcp<'_, '_> {
-    type Error = embassy_net::tcp::Error;
+    type Error = embedded_io::ErrorKind;
 }
 
 impl AsyncRead for SharedTcp<'_, '_> {
     async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
-        self.reader.borrow_mut().read(buf).await
+        self.reader.borrow_mut().read(buf).await.map_err(|_| embedded_io::ErrorKind::Other)
     }
 }
 
 impl AsyncWrite for SharedTcp<'_, '_> {
     async fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
-        self.writer.borrow_mut().write(buf).await
+        self.writer.borrow_mut().write(buf).await.map_err(|_| embedded_io::ErrorKind::Other)
     }
 
     async fn flush(&mut self) -> Result<(), Self::Error> {
-        self.writer.borrow_mut().flush().await
+        self.writer.borrow_mut().flush().await.map_err(|_| embedded_io::ErrorKind::Other)
     }
 }
 
@@ -965,13 +1001,15 @@ async fn tunnel_task(sta_stack: Stack<'static>, ap_stack: Stack<'static>) {
             };
 
             let tls_cfg = TlsConfig::new().with_server_name(&endpoint.host);
-            let mut rng = EspRng(rng_hw);
             let mut tls: TlsConnection<'_, SharedTcp<'_, '_>, Aes128GcmSha256> =
                 TlsConnection::new(shared, &mut tls_rx_buf, &mut tls_tx_buf);
 
             // ESP32-C6 has no RTC wall-clock sync for X.509 certificate expiry yet.
             if let Err(err) = tls
-                .open::<EspRng, NoVerify>(TlsContext::new(&tls_cfg, &mut rng))
+                .open(TlsContext::new(
+                    &tls_cfg,
+                    UnsecureProvider::new::<Aes128GcmSha256>(EspRng(rng_hw)),
+                ))
                 .await
             {
                 println!("Tunnel TLS handshake failed: {:?}", err);
@@ -993,8 +1031,7 @@ async fn tunnel_task(sta_stack: Stack<'static>, ap_stack: Stack<'static>) {
                         "Tunnel connected to wss://{}:{}{}",
                         endpoint.host, endpoint.port, endpoint.path
                     );
-                    let mut split_state = SplitConnectionState::default();
-                    let (ws_rx, ws_tx) = tls.split_with(&mut split_state);
+                    let (ws_rx, ws_tx) = tls.split();
                     run_ws_session(ws_rx, ws_tx, leftover, sta_stack, ap_stack, true).await;
                 }
                 Err(err) => {
@@ -1002,7 +1039,9 @@ async fn tunnel_task(sta_stack: Stack<'static>, ap_stack: Stack<'static>) {
                 }
             }
         } else {
-            let (mut tcp_rx, mut tcp_tx) = conn.socket.split();
+            let (tcp_rx, tcp_tx) = conn.socket.split();
+            let mut tcp_rx = TcpRead07(tcp_rx);
+            let mut tcp_tx = TcpWrite07(tcp_tx);
             if ws_write_all(&mut tcp_tx, &upgrade_req).await.is_err() {
                 println!("Tunnel WS upgrade write failed");
                 conn.socket.abort();

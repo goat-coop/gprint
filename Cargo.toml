@@ -64,9 +64,9 @@ esp-println = { version = "0.16.1", optional = true, features = ["esp32c6"] }
 esp-backtrace = { version = "0.18.1", optional = true, features = ["esp32c6", "panic-handler", "println"] }
 static_cell = { version = "2.1.1", optional = true }
 heapless = { version = "0.8", optional = true, default-features = false }
-embedded-tls = { version = "0.17", optional = true, default-features = false, features = ["alloc"] }
-embedded-io = { version = "0.6", optional = true }
-embedded-io-async = { version = "0.6", optional = true }
+embedded-tls = { version = "0.19", optional = true, default-features = false, features = ["alloc"] }
+embedded-io = { version = "0.7", optional = true }
+embedded-io-async = { version = "0.7", optional = true }
 rand_core = { version = "0.6", optional = true, default-features = false }
 
 [profile.dev.package.esp-radio]
