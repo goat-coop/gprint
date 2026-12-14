@@ -167,7 +167,7 @@ enum XiaoAntenna {
 const HTTP_RX_LEN: usize = 2048;
 const HTTP_TX_LEN: usize = 4096;
 const CH_RX_LEN: usize = 1024;
-const CH_TX_LEN: usize = 2048;
+const CH_TX_LEN: usize = 4608;
 const MAX_HTTP_HEADER_BYTES: usize = 4096;
 const STACK_SOCKET_SLOTS: usize = 16;
 const AP_STACK_SOCKET_SLOTS: usize = 12;
@@ -1693,7 +1693,8 @@ async fn handle_binary_write<W: AsyncWrite>(
         ch1.as_mut().unwrap()
     };
 
-    if write_all_tcp(&mut ch.conn.socket, payload).await.is_err() {
+    if let Err(err) = write_all_tcp(&mut ch.conn.socket, payload).await {
+        println!("Printer TCP write error on ch {}: {}", channel_id, err);
         let failed = if slot == 0 { ch0.take() } else { ch1.take() }.unwrap();
         let printer_id = failed.printer_id.clone();
         drop(failed);
@@ -1763,10 +1764,14 @@ fn finish_upload_if_needed(purpose: ChannelPurpose, printer_id: &str) {
     }
 }
 
-async fn write_all_tcp(socket: &mut TcpSocket<'_>, mut data: &[u8]) -> Result<(), ()> {
+async fn write_all_tcp(socket: &mut TcpSocket<'_>, mut data: &[u8]) -> Result<(), &'static str> {
     while !data.is_empty() {
         match socket.write(data).await {
-            Ok(0) | Err(_) => return Err(()),
+            Ok(0) => return Err("eof"),
+            Err(err) => {
+                println!("write_all_tcp err: {:?}", err);
+                return Err("tcp write error");
+            }
             Ok(n) => data = &data[n..],
         }
     }
