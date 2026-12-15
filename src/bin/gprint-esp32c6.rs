@@ -678,6 +678,16 @@ async fn probe_task(ap_stack: Stack<'static>) {
 
             let text = core::str::from_utf8(&buf[..total]).unwrap_or("");
             let lower = text.to_ascii_lowercase();
+            let is_flashforge = total > 0
+                && (lower.contains("machine type")
+                    || lower.contains("dreamer")
+                    || lower.contains("adventurer")
+                    || lower.contains("flashforge")
+                    || lower.contains("cmd m115"));
+            if !is_flashforge {
+                println!("Ignoring non-printer {} at {}:8899 (len={})", host, host, total);
+                continue;
+            }
             let (model, default_name) = if lower.contains("dreamer") {
                 ("flashforge-dreamer", "Dreamer")
             } else if lower.contains("adventurer") {
