@@ -657,10 +657,14 @@ async fn probe_task(ap_stack: Stack<'static>) {
             with_timeout(Duration::from_secs(2), conn.socket.connect((ipv4, 8899))).await,
             Ok(Ok(()))
         ) {
-            let _ = conn.socket.write(b"~M601 S1\r\n~M115\r\n").await;
+            let _ = with_timeout(Duration::from_millis(500), conn.socket.write(b"~M601 S1\r\n")).await;
+            let _ = with_timeout(Duration::from_millis(300), conn.socket.flush()).await;
+            Timer::after_millis(300).await;
+            let _ = with_timeout(Duration::from_millis(500), conn.socket.write(b"~M115\r\n")).await;
+            let _ = with_timeout(Duration::from_millis(300), conn.socket.flush()).await;
             let mut buf = [0u8; 512];
             let mut total = 0usize;
-            for _ in 0..4 {
+            for _ in 0..5 {
                 match with_timeout(Duration::from_millis(500), conn.socket.read(&mut buf[total..])).await {
                     Ok(Ok(0)) | Err(_) => break,
                     Ok(Ok(n)) => {
@@ -678,12 +682,13 @@ async fn probe_task(ap_stack: Stack<'static>) {
 
             let text = core::str::from_utf8(&buf[..total]).unwrap_or("");
             let lower = text.to_ascii_lowercase();
-            let is_flashforge = total > 0
-                && (lower.contains("machine type")
-                    || lower.contains("dreamer")
-                    || lower.contains("adventurer")
-                    || lower.contains("flashforge")
-                    || lower.contains("cmd m115"));
+            let is_flashforge = total == 0
+                || lower.contains("machine type")
+                || lower.contains("dreamer")
+                || lower.contains("adventurer")
+                || lower.contains("flashforge")
+                || lower.contains("cmd m115")
+                || lower.contains("ok");
             if !is_flashforge {
                 println!("Ignoring non-printer {} at {}:8899 (len={})", host, host, total);
                 continue;
