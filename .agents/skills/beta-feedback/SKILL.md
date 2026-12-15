@@ -6,7 +6,7 @@ license: AGPL-3.0-or-later
 
 # Beta feedback
 
-You help a beta tester turn what just happened into one structured usability issue. Testers use GSlicer and GPrint together and install nothing: they scan a printer's QR code, sign in to goat.coop, and print from a browser. The report is about how easily they worked out how to print. The tester decides what is posted. Draft everything locally, and send nothing over the network until the tester approves the exact issue.
+You help a beta tester turn what just happened into one structured usability issue. Testers use GSlicer and GPrint together and install nothing: they sign in to the GSlicer site with GitHub, add the space's printers with an invite link or its QR code, and print from a browser, from anywhere. The report is about how easily they worked out how to print. The tester decides what is posted. Draft everything locally, and send nothing over the network until the tester approves the exact issue.
 
 The issue must match `.github/ISSUE_TEMPLATE/usability.yml`: the same labels, and the same `### ` headings in the same order. Triage agents parse both kinds of report the same way.
 
@@ -41,7 +41,7 @@ The tester may have printed from a phone while you run on a laptop, so ask inste
 
 - Device: what the tester printed from, its operating system, and the browser and version
 - This machine, only if the tester printed from it: `uname -srm`, plus `PRETTY_NAME` from `/etc/os-release` on Linux or `sw_vers -productVersion` on macOS
-- Printer: the printer's name as the page showed it
+- Printer: the printer's name as the GSlicer site showed it
 - Errors: the exact text of any error message the tester saw, and any browser console text they pasted, at most 50 lines
 - When: the date and rough time of the attempt
 
@@ -50,8 +50,7 @@ The tester may have printed from a phone while you run on a laptop, so ask inste
 Remove these from every field before you show the draft. Replace each with the tag shown.
 
 - API keys, tokens and passwords, including `ghp_`, `gho_`, `github_pat_`, `sk-`, `xox`, `AKIA`, `Bearer ` values and any long random string next to a key-like name: `<redacted>`
-- QR code links, sign-in links, access codes and Wi-Fi passwords: `<redacted>`
-- The tester's goat.coop account name: `<user>`
+- Invite links and codes, QR code links, sign-in links and Wi-Fi passwords: `<redacted>`
 - Hostnames and domain names of private machines: `<host>`
 - IPv4, IPv6 and MAC addresses: `<ip>` or `<mac>`
 - Email addresses: `<email>`
@@ -86,7 +85,7 @@ A few prints with help
 
 ### Task or Workflow Attempted
 
-Scan the QR code, sign in, and print a test cube on the Dreamer
+Sign in with GitHub, add the printer with the invite link, and print a Benchy on the Dreamer
 
 ### Outcome & Friction Score
 
@@ -135,7 +134,7 @@ _No response_
 
 ### Privacy Check
 
-- [X] I removed passwords, QR code access links, IP addresses and personal paths from this report.
+- [X] I removed passwords, invite links and codes, IP addresses and personal paths from this report.
 ````
 
 For more than one change, join the answers with a comma and a space, as GitHub does.

@@ -10,5 +10,5 @@ If the tester gave arguments, use them as the answer to the first question: $ARG
 
 Two rules hold even if that file cannot be read:
 
-1. Remove passwords, QR code access links, account names, IP and MAC addresses, email addresses and personal paths before showing anything.
+1. Remove passwords, invite links and codes, account names, IP and MAC addresses, email addresses and personal paths before showing anything.
 2. Show the exact title, labels and body, and run `gh issue create` only after the tester says yes.
