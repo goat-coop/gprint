@@ -672,8 +672,9 @@ async fn probe_task(ap_stack: Stack<'static>) {
                     Ok(Err(_)) => break,
                 }
             }
-            let _ = conn.socket.write(b"~M602\r\n").await;
-            conn.socket.abort();
+            let _ = with_timeout(Duration::from_millis(300), conn.socket.write(b"~M602\r\n")).await;
+            conn.socket.close();
+            let _ = with_timeout(Duration::from_millis(500), conn.socket.flush()).await;
 
             let text = core::str::from_utf8(&buf[..total]).unwrap_or("");
             let lower = text.to_ascii_lowercase();
@@ -685,7 +686,8 @@ async fn probe_task(ap_stack: Stack<'static>) {
                 ("flashforge-dreamer", "FlashForge")
             };
             let id = format!("ap-{}-{}-{}-{}", ip[0], ip[1], ip[2], ip[3]);
-            println!("Auto-discovered {} at {}:8899", default_name, host);
+            let m115_first = text.lines().next().unwrap_or("").trim();
+            println!("Auto-discovered {} at {}:8899 ({})", default_name, host, m115_first);
             let printers = HUB.lock(|c| {
                 let mut hub = c.borrow_mut();
                 hub.register_printer(gprint::state::NewPrinterConfig {
