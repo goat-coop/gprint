@@ -1183,7 +1183,7 @@ async fn run_ws_session<R: AsyncRead, W: AsyncWrite>(
         return;
     }
 
-    let in_chan: Channel<NoopRawMutex, IncomingWs, 8> = Channel::new();
+    let in_chan: Channel<NoopRawMutex, IncomingWs, 2> = Channel::new();
 
     let read_fut = async {
         let mut ws_tmp = [0u8; 1024];
@@ -1192,6 +1192,9 @@ async fn run_ws_session<R: AsyncRead, W: AsyncWrite>(
                 match decode_frame_limited(&ws_buf, MAX_CLIENT_PAYLOAD) {
                     Ok(Some((frame, consumed))) => {
                         ws_buf.drain(..consumed);
+                        if ws_buf.is_empty() && ws_buf.capacity() > 4096 {
+                            ws_buf.shrink_to(2048);
+                        }
                         let msg = match frame.opcode {
                             WsOpcode::Close => Some(IncomingWs::Close),
                             WsOpcode::Ping => Some(IncomingWs::Ping(frame.payload)),

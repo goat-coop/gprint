@@ -248,7 +248,10 @@ impl ProxyStateHub {
 
     /// Registers a new printer or updates connection metadata for an existing ID.
     pub fn register_printer(&mut self, config: NewPrinterConfig) -> PrinterEntry {
-        if let Some(existing) = self.printers.iter_mut().find(|p| p.id == config.id) {
+        if let Some(existing) = self.printers.iter_mut().find(|p| {
+            p.id == config.id
+                || (!config.host.is_empty() && p.host == config.host && p.port == config.port)
+        }) {
             existing.name = config.name;
             existing.model = config.model;
             existing.driver_id = config.driver_id;
