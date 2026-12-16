@@ -1200,7 +1200,7 @@ async fn run_ws_session<R: AsyncRead, W: AsyncWrite>(
         return;
     }
 
-    let in_chan: Channel<NoopRawMutex, IncomingWs, 2> = Channel::new();
+    let in_chan: Channel<NoopRawMutex, IncomingWs, 4> = Channel::new();
 
     let read_fut = async {
         let mut ws_tmp = [0u8; 1024];
@@ -1464,6 +1464,21 @@ async fn handle_client_message<W: AsyncWrite>(
                 return;
             }
 
+            let printer_busy = ch0.as_ref().is_some_and(|c| c.printer_id == printer_id)
+                || ch1.as_ref().is_some_and(|c| c.printer_id == printer_id);
+            if printer_busy && purpose == ChannelPurpose::Control {
+                let _ = send_json(
+                    ws_tx,
+                    &ServerMessage::ChannelError {
+                        channel_id,
+                        message: "printer busy with active session".to_string(),
+                    },
+                    mask_outgoing,
+                )
+                .await;
+                return;
+            }
+
             let target_slot = if ch0.is_none() {
                 0
             } else if ch1.is_none() {
@@ -1563,10 +1578,12 @@ async fn handle_client_message<W: AsyncWrite>(
                         "connection failed to {}:{}: {:?}",
                         printer.host, printer.port, err
                     );
-                    if let Ok(updated) =
-                        HUB.lock(|c| c.borrow_mut().set_error(&printer_id, &message))
-                    {
-                        broadcast_json(&ServerMessage::PrinterStatus { printer: updated });
+                    if purpose == ChannelPurpose::Upload {
+                        if let Ok(updated) =
+                            HUB.lock(|c| c.borrow_mut().set_error(&printer_id, &message))
+                        {
+                            broadcast_json(&ServerMessage::PrinterStatus { printer: updated });
+                        }
                     }
                     let _ = send_json(
                         ws_tx,
